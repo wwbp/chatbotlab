@@ -53,5 +53,3 @@ docs/_build/
 api/.elasticbeanstalk/
 .mypy_cache/
 
-# Playwright traces of failed journeys
-e2e/test-results/

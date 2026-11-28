@@ -222,13 +222,6 @@ jobs:
           cat vite.log
           docker compose -f e2e/compose.yml logs --tail 200 backend
 
-      - uses: actions/upload-artifact@v7
-        if: failure()
-        with:
-          name: e2e-traces
-          path: e2e/test-results/
-          retention-days: 7
-
   frontend-lint:
     name: Frontend lint
     runs-on: ubuntu-latest
