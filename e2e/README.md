@@ -19,7 +19,7 @@ change is intended, update the JSON in the same pull request.
 
 | Variable | Meaning | Default |
 |---|---|---|
-| `E2E_BASE_URL` | The site, e.g. `https://dev.bot.wwbp.org` | `http://localhost:3000` |
+| `E2E_BASE_URL` | The site, only `scheme://host[:port]`, e.g. `https://dev.bot.wwbp.org` | `http://localhost:3000` |
 | `E2E_SUPERUSER`, `E2E_SUPERUSER_PASSWORD` | A superuser | |
 | `E2E_CONFIG_EDITOR`, `E2E_CONFIG_EDITOR_PASSWORD` | A user in the Config editor group only | |
 | `E2E_DATA_VIEWER`, `E2E_DATA_VIEWER_PASSWORD` | A user in the Data viewer group only | |
@@ -34,9 +34,11 @@ is read-only, whatever `E2E_READ_ONLY` says. In read-only mode:
 
 - Tests marked `writes` are skipped. Mark every test that writes, sends
   email or downloads participant data.
-- Every browser context also blocks each request other than GET or HEAD,
+- Every browser context and page, however it was made, also blocks each request other than GET or HEAD,
   except signing in and out. So a test that someone forgot to mark still
-  cannot change anything.
+  cannot change anything. The
+  journeys' `page.request` / `context.request` bypass that guard, so they
+  may only GET. A harness test enforces this.
 
 `--e2e-expect=local|staging|prod` (default `local`) says where the run is.
 That decides which skips are allowed:
@@ -47,8 +49,9 @@ That decides which skips are allowed:
 | `staging` | the steps that read email content |
 | `prod` | those steps, read-only skips, and roles with no account given |
 
-Any other skip fails the run, so a run that silently tested nothing cannot
-pass.
+Any other skip fails the run. So does a run in which no test passed, so a
+run that silently tested nothing cannot pass. With `prod`, give at least one
+account.
 
 Passwords are wrapped so that a traceback or `-l` shows `'***'`. The
 `test_0_harness.py` tests check this rule, the read-only rules and the skip
@@ -81,6 +84,11 @@ The stack has no volumes. If you already have an image built from the same
 `api/Pipfile.lock` (for example the dev stack's), you can skip the build:
 `E2E_BACKEND_IMAGE=<image> docker compose -f e2e/compose.yml up -d --no-build --wait`.
 The code is mounted, so the image only provides the dependencies.
+
+Each run signs in five times from one address. The login page allows 30
+attempts per IP address in 15 minutes, so about six back-to-back local runs
+hit the limit ("Too many sign-in attempts"). To reset it on the local stack,
+run `docker exec chatbotlab-e2e-redis-1 redis-cli FLUSHALL`.
 
 The journeys record no traces or screenshots, so a password can never end up
 in a saved file. To debug a failure, run with `--headed --slowmo 500`.
