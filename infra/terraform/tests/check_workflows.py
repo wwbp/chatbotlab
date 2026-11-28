@@ -1678,6 +1678,54 @@ check(_setup.find("-migrate-state") < _setup.find("rm bootstrap/terraform.tfstat
 check("production's first apply, or an administrator, creates it" not in _readme,
       "README.md: bootstrap/ creates the state bucket, not a production apply")
 
+# bootstrap/validate.sh: IAM Access Analyzer on every rendered bootstrap/iam/
+# file, before a person plans bootstrap and in the "IAM policy check" job.
+# CreatePolicy accepts what Access Analyzer reports (a non-action, a Deny whose
+# condition never applies), so its findings are the gate. Its one AWS call is
+# validate-policy, and it fails closed: an error once passed for "0 findings".
+VALIDATE = TERRAFORM / "bootstrap" / "validate.sh"
+ALLOWLIST = TERRAFORM / "bootstrap" / "access-analyzer-allowlist.json"
+_validate = uncommented(VALIDATE) if VALIDATE.exists() else ""
+check(VALIDATE.exists() and VALIDATE.read_text().startswith("#!/usr/bin/env bash\n") and "set -euo pipefail" in _validate,
+      "bootstrap/validate.sh: bash, with set -euo pipefail")
+_aws_calls = re.findall(r"(?<![\w$-])aws\s+[\w-]+(?:\s+[\w-]+)?", _validate)
+check(_aws_calls and set(_aws_calls) == {"aws accessanalyzer validate-policy"},
+      f"bootstrap/validate.sh: its only AWS call is aws accessanalyzer validate-policy, found {sorted(set(_aws_calls))}")
+_allowed = json.loads(ALLOWLIST.read_text()) if ALLOWLIST.exists() else []
+check(ALLOWLIST.exists(), "bootstrap/access-analyzer-allowlist.json is missing")
+for entry in _allowed:
+    check(entry.get("findingType") in ("WARNING", "SUGGESTION") and entry.get("reason", "").strip()
+          and (IAM / f"{entry.get('file')}.json").exists(),
+          f"access-analyzer-allowlist.json: an entry may accept only a WARNING or SUGGESTION, of an existing "
+          f"bootstrap/iam/ file, with a reason: {entry}")
+
+
+def run_validate(fake_aws):
+    """validate.sh's exit status with `aws` replaced by a script."""
+    import os, subprocess, tempfile
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "aws").write_text("#!/bin/sh\n" + fake_aws + "\n")
+        (Path(d) / "aws").chmod(0o755)
+        env = {**os.environ, "PATH": f"{d}:{os.environ['PATH']}", "ACCOUNT_ID": "123456789012",
+               "PROJECT_NAME": "chatbotlab", "SES_FROM_DOMAIN": "bot.example.org", "SITE_DOMAIN": "site.example.org",
+               "ZONE_NAME": "example.org", "ZONE_ID": "Z0123456789ABCDEFGHIJ"}
+        return subprocess.run(["bash", str(VALIDATE)], env=env, capture_output=True, text=True).returncode
+
+
+_finding = lambda t, code: ('{"findings": [{"findingType": "%s", "issueCode": "%s", "findingDetails": "x", '
+                            '"locations": [{"path": [{"value": "Statement"}, {"index": 0}]}]}]}' % (t, code))
+if VALIDATE.exists():
+    for label, fake, ok in (
+        ("no findings", "echo '{\"findings\": []}'", True),
+        ("the call fails", "echo 'AccessDenied' >&2; exit 254", False),
+        ("the answer is not JSON", "echo 'oops'", False),
+        ("the answer has no findings list", "echo '{}'", False),
+        ("an ERROR", f"echo '{_finding('ERROR', 'INVALID_ACTION')}'", False),
+        ("a SECURITY_WARNING", f"echo '{_finding('SECURITY_WARNING', 'DENY_WITH_UNSUPPORTED_TAG_CONDITION_KEY_FOR_SERVICE')}'", False),
+        ("a SUGGESTION not in the allowlist", f"echo '{_finding('SUGGESTION', 'SOMETHING_NEW')}'", False),
+    ):
+        check((run_validate(fake) == 0) == ok, f"bootstrap/validate.sh: must {'pass' if ok else 'fail'} when {label}")
+
 
 # --- Edge: DNS records in the shared Route 53 zone, and the web ACL ------------
 # The zone (wwbp.org) holds the live deployment's records, SES's DKIM, MAIL
