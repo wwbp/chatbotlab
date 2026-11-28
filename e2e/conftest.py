@@ -3,15 +3,29 @@ environment (README.md lists them); nothing secret is printed."""
 
 import email
 import os
+import re
 import shlex
 import subprocess
+from urllib.parse import urlparse
 
 import pytest
 from playwright.sync_api import expect
 
-pytest_plugins = ["pytester"]
+pytest_plugins = ["pytester"]  # test_0_harness.py
 
-READ_ONLY = os.getenv("E2E_READ_ONLY") == "1"
+BASE_URL = os.getenv("E2E_BASE_URL", "http://localhost:3000").rstrip("/")
+# Only these may be written to. Any other host (production, a new stack) is
+# read-only whatever E2E_READ_ONLY says.
+WRITABLE_HOSTS = {"localhost", "127.0.0.1", "dev.bot.wwbp.org"}
+# Read-only mode lets these non-GET requests through: signing in and out.
+SIGN_IN = {"/api/admin/login/", "/api/admin/logout/"}
+
+# --e2e-expect: the kinds of skip a run may have. Any other skip fails it.
+ALLOWED_SKIPS = {
+    "local": set(),
+    "staging": {"mail"},
+    "prod": {"read-only", "account", "mail"},
+}
 
 # role -> env var prefix. The local stack's seed.py creates all three.
 ROLES = {
@@ -21,26 +35,88 @@ ROLES = {
 }
 
 
-def pytest_configure(config):
-    config.addinivalue_line(
-        "markers",
-        "not_read_only: writes, sends email or downloads participant data; "
-        "skipped with E2E_READ_ONLY=1",
+class Secret(str):
+    """A password: Playwright types it, tracebacks and -l show '***'."""
+
+    def __repr__(self):
+        return "'***'"
+
+
+def skip(kind, reason):
+    """Skip, tagged with a kind --e2e-expect can allow."""
+    pytest.skip(f"[{kind}] {reason}")
+
+
+def read_only():
+    flag = os.getenv("E2E_READ_ONLY", "")
+    if flag not in ("", "0", "1"):
+        raise pytest.UsageError(f"E2E_READ_ONLY must be unset, 0 or 1, not {flag!r}")
+    return flag == "1" or urlparse(BASE_URL).hostname not in WRITABLE_HOSTS
+
+
+def pytest_addoption(parser):
+    parser.addoption(
+        "--e2e-expect",
+        choices=sorted(ALLOWED_SKIPS),
+        default="local",
+        help="where this run is, which decides the skips allowed (default: local)",
     )
 
 
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "writes: writes, sends email or downloads participant data; "
+        "skipped on a read-only run",
+    )
+    config.e2e_read_only = read_only()
+
+
 def pytest_collection_modifyitems(config, items):
-    if not READ_ONLY:
+    if not config.e2e_read_only:
         return
-    skip = pytest.mark.skip(reason="E2E_READ_ONLY=1")
+    skip_mark = pytest.mark.skip(reason=f"[read-only] {urlparse(BASE_URL).hostname}")
     for item in items:
-        if "not_read_only" in item.keywords:
-            item.add_marker(skip)
+        if "writes" in item.keywords:
+            item.add_marker(skip_mark)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    report = (yield).get_result()
+    if not (report.skipped and isinstance(report.longrepr, tuple)):
+        return
+    reason = report.longrepr[2]
+    kind = re.search(r"\[([\w-]+)\]", reason)
+    expect_ = item.config.getoption("e2e_expect")
+    if not kind or kind.group(1) not in ALLOWED_SKIPS[expect_]:
+        report.outcome = "failed"
+        report.longrepr = f"unexpected skip for --e2e-expect={expect_}: {reason}"
+
+
+def guard(context):
+    """Read-only: abort every request that could change something."""
+
+    def handle(route):
+        request = route.request
+        if request.method in ("GET", "HEAD") or urlparse(request.url).path in SIGN_IN:
+            route.continue_()
+        else:
+            route.abort("accessdenied")
+
+    context.route("**/*", handle)
 
 
 @pytest.fixture(scope="session")
 def base_url():
-    return os.getenv("E2E_BASE_URL", "http://localhost:3000").rstrip("/")
+    return BASE_URL
+
+
+@pytest.fixture
+def context(context, pytestconfig):
+    if pytestconfig.e2e_read_only:
+        guard(context)
+    return context
 
 
 @pytest.fixture(scope="session")
@@ -52,8 +128,8 @@ def credentials(role):
     prefix = ROLES[role]
     username, password = os.getenv(prefix), os.getenv(f"{prefix}_PASSWORD")
     if not (username and password):
-        pytest.skip(f"{prefix} / {prefix}_PASSWORD not set")
-    return username, password
+        skip("account", f"{prefix} / {prefix}_PASSWORD not set")
+    return username, Secret(password)
 
 
 def log_in(page, username, password):
@@ -88,7 +164,7 @@ def _sessions():
 
 
 @pytest.fixture
-def staff_page(browser, browser_context_args, _sessions):
+def staff_page(browser, browser_context_args, _sessions, pytestconfig):
     """staff_page(role) -> a page signed in as that role.
 
     Each role signs in through the form once per run and the session is
@@ -102,6 +178,8 @@ def staff_page(browser, browser_context_args, _sessions):
             **browser_context_args, storage_state=_sessions.get(role)
         )
         contexts.append(context)
+        if pytestconfig.e2e_read_only:
+            guard(context)
         page = context.new_page()
         if role not in _sessions:
             log_in(page, username, password)
@@ -122,7 +200,7 @@ def sent_emails(to):
     """
     cmd = os.getenv("E2E_MAIL_LOG_CMD")
     if not cmd:
-        pytest.skip("E2E_MAIL_LOG_CMD not set: email content not readable here")
+        skip("mail", "E2E_MAIL_LOG_CMD not set: email content not readable here")
     out = subprocess.run(
         shlex.split(cmd), capture_output=True, text=True, check=True
     ).stdout

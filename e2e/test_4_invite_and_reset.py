@@ -20,9 +20,9 @@ from urllib.parse import urlparse
 import pytest
 from playwright.sync_api import expect
 
-from conftest import admin_index, log_in, sent_emails
+from conftest import Secret, admin_index, log_in, sent_emails
 
-pytestmark = pytest.mark.not_read_only
+pytestmark = pytest.mark.writes
 
 DATA_VIEWER = json.loads((Path(__file__).parent / "expected/roles.json").read_text())[
     "data_viewer"
@@ -37,7 +37,7 @@ def person(browser, browser_context_args, _sessions):
     """The invited person's address; their account is deleted afterwards."""
     person = {
         "email": f"success+e2e-{uuid.uuid4().hex[:10]}@simulator.amazonses.com",
-        "password": uuid.uuid4().hex + "Aa1!",
+        "password": Secret(uuid.uuid4().hex + "Aa1!"),
     }
     yield person
     if "user_url" in person and "superuser" in _sessions:
@@ -136,7 +136,7 @@ def test_person_resets_a_forgotten_password(
     resets = [m for m in sent_emails(person["email"]) if m["Subject"] == RESET_SUBJECT]
     assert len(resets) == 1
     assert "expires in 3 days" in resets[0].get_payload()
-    new_password = uuid.uuid4().hex + "Bb2!"
+    new_password = Secret(uuid.uuid4().hex + "Bb2!")
     set_password(page, one_link(resets[0], base_url), new_password)
     log_in(page, person["email"].lower(), new_password)
     page.context.close()

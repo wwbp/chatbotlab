@@ -99,7 +99,7 @@ def download_counts(page):
     return counts
 
 
-@pytest.mark.not_read_only
+@pytest.mark.writes
 def test_study_zip_matches_the_page(staff_page):
     page = open_studies(staff_page)
     row = read_row(page)
