@@ -166,6 +166,24 @@ def test_restore_retry_waits_for_sessions_to_drain(runner):
     ]
 
 
+def test_reset_waits_between_polls(runner, monkeypatch):
+    slept = []
+    monkeypatch.setattr(runner.module, "RESET_WAIT", 7)
+    real_sleep = time.sleep  # subprocess's own waits sleep too
+
+    def sleep(seconds):
+        if seconds == 7:
+            slept.append(seconds)
+        else:
+            real_sleep(seconds)
+
+    monkeypatch.setattr(runner.module.time, "sleep", sleep)
+    plan = {"restore": ["hang", 0], "reset-target": ["busy", "busy", 0]}
+    code, _ = runner(plan, "--timeout", "1", "--retries", "1", "copy")
+    assert code == 0
+    assert slept == [7, 7]
+
+
 def test_reset_polling_is_bounded(runner, monkeypatch):
     monkeypatch.setattr(runner.module, "RESET_POLLS", 3)
     plan = {"restore": ["hang", 0], "reset-target": ["busy"]}
@@ -244,6 +262,30 @@ def test_sql_never_prints_row_contents(runner, monkeypatch, tmp_path, capfd):
     assert code == 0
     assert "PARTICIPANT_TEXT_123" not in out.out + out.err
     assert "2 row(s)" in out.out
+
+
+REFUSING_MODULE = """
+class Refuse(Exception):
+    pass
+
+def connect(role):
+    import os
+    raise Refuse("cannot log in with " + os.environ["MIG_TARGET_PASSWORD"])
+
+def _stop_children():
+    pass
+"""
+
+
+def test_runner_own_stderr_messages_are_scrubbed(runner, monkeypatch, tmp_path, capfd):
+    fake = tmp_path / "refusing_dbcopy_module.py"
+    fake.write_text(REFUSING_MODULE)
+    monkeypatch.setattr(runner.module, "DBCOPY", fake)
+    code, _ = runner({}, "sql", "target", "SELECT 1")
+    out = capfd.readouterr()
+    assert code == 2
+    assert SECRET not in out.out + out.err
+    assert "cannot log in with ***" in out.err
 
 
 def test_unknown_command_is_refused(runner):
