@@ -47,7 +47,16 @@ def skip(kind, reason):
     pytest.skip(f"[{kind}] {reason}")
 
 
+# A scheme, a host and maybe a port; nothing a browser and urlparse could
+# read differently (userinfo, a backslash) and no path, query or fragment.
+PLAIN_URL = re.compile(r"https?://[A-Za-z0-9.-]+(:\d+)?/?")
+
+
 def read_only():
+    if not PLAIN_URL.fullmatch(BASE_URL):
+        raise pytest.UsageError(
+            f"E2E_BASE_URL must be scheme://host[:port], not {BASE_URL!r}"
+        )
     flag = os.getenv("E2E_READ_ONLY", "")
     if flag not in ("", "0", "1"):
         raise pytest.UsageError(f"E2E_READ_ONLY must be unset, 0 or 1, not {flag!r}")
@@ -84,6 +93,8 @@ def pytest_collection_modifyitems(config, items):
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
     report = (yield).get_result()
+    if report.when == "call" and report.passed:
+        item.config.e2e_passed = True
     if not (report.skipped and isinstance(report.longrepr, tuple)):
         return
     reason = report.longrepr[2]
@@ -92,6 +103,14 @@ def pytest_runtest_makereport(item, call):
     if not kind or kind.group(1) not in ALLOWED_SKIPS[expect_]:
         report.outcome = "failed"
         report.longrepr = f"unexpected skip for --e2e-expect={expect_}: {reason}"
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """A run that tested nothing (e.g. every account missing) fails."""
+    if exitstatus == 0 and not getattr(session.config, "e2e_passed", False):
+        reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+        reporter.write_line("no journey passed: this run tested nothing", red=True)
+        session.exitstatus = 1
 
 
 def guard(context):
@@ -112,11 +131,26 @@ def base_url():
     return BASE_URL
 
 
-@pytest.fixture
-def context(context, pytestconfig):
+@pytest.fixture(scope="session")
+def browser(browser, pytestconfig):
+    """Read-only: every context and page made from the browser is guarded
+    (pytest-playwright's own `context` and `page` are made this way too)."""
     if pytestconfig.e2e_read_only:
-        guard(context)
-    return context
+        new_context, new_page = browser.new_context, browser.new_page
+
+        def guarded_context(*args, **kwargs):
+            context = new_context(*args, **kwargs)
+            guard(context)
+            return context
+
+        def guarded_page(*args, **kwargs):
+            # new_page makes its own context; guard it before any navigation.
+            page = new_page(*args, **kwargs)
+            guard(page.context)
+            return page
+
+        browser.new_context, browser.new_page = guarded_context, guarded_page
+    return browser
 
 
 @pytest.fixture(scope="session")
@@ -132,11 +166,23 @@ def credentials(role):
     return username, Secret(password)
 
 
+def fill_secret(locator, secret):
+    """locator.fill(secret), with the secret cut out of any error: Playwright's
+    call log quotes the value ('- fill("...")')."""
+    try:
+        locator.fill(secret)
+        return
+    except Exception as error:  # noqa: BLE001 - any error may quote the value
+        # Kept out of the raise below so no frame or chain holds `error`.
+        message = f"{type(error).__name__}: {error}".replace(secret, "***")
+    raise RuntimeError(message)
+
+
 def log_in(page, username, password):
     """The admin login form, as a person uses it."""
     page.goto("/api/admin/login/")
     page.get_by_label("Username").fill(username)
-    page.get_by_label("Password").fill(password)
+    fill_secret(page.get_by_label("Password"), password)
     page.get_by_role("button", name="Log in").click()
     expect(page.get_by_role("button", name="Log out")).to_be_visible()
 
@@ -164,7 +210,7 @@ def _sessions():
 
 
 @pytest.fixture
-def staff_page(browser, browser_context_args, _sessions, pytestconfig):
+def staff_page(browser, browser_context_args, _sessions):
     """staff_page(role) -> a page signed in as that role.
 
     Each role signs in through the form once per run and the session is
@@ -178,8 +224,6 @@ def staff_page(browser, browser_context_args, _sessions, pytestconfig):
             **browser_context_args, storage_state=_sessions.get(role)
         )
         contexts.append(context)
-        if pytestconfig.e2e_read_only:
-            guard(context)
         page = context.new_page()
         if role not in _sessions:
             log_in(page, username, password)

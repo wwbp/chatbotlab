@@ -20,7 +20,7 @@ from urllib.parse import urlparse
 import pytest
 from playwright.sync_api import expect
 
-from conftest import Secret, admin_index, log_in, sent_emails
+from conftest import Secret, admin_index, fill_secret, log_in, sent_emails
 
 pytestmark = pytest.mark.writes
 
@@ -66,8 +66,8 @@ def one_link(message, base_url):
 
 def set_password(page, path, password):
     page.goto(path)
-    page.locator("#id_new_password1").fill(password)
-    page.locator("#id_new_password2").fill(password)
+    fill_secret(page.locator("#id_new_password1"), password)
+    fill_secret(page.locator("#id_new_password2"), password)
     page.get_by_role("button", name="Change my password").click()
     expect(page.get_by_role("link", name="Log in")).to_be_visible()
 
