@@ -419,7 +419,7 @@ def policy_check_job_problems(job):
         problems.append("must read exactly the secrets TF_AWS_ACCOUNT_ID and TF_PROJECT_PREFIX")
     if re.search(r"^\s+environment:\s*\S", job, re.M) or "secrets: inherit" in job:
         problems.append("no GitHub Environment, no inherited secrets")
-    if re.findall(r"\brole=\S+", job) != [POLICY_CHECK_ROLE] or "role-to-assume: ${{ steps.role.outputs.role }}" not in job:
+    if re.findall(r"\brole=[^\s\"']+", job) != [POLICY_CHECK_ROLE] or "role-to-assume: ${{ steps.role.outputs.role }}" not in job:
         problems.append(f"must assume exactly {POLICY_CHECK_ROLE.split('=', 1)[1]}")
     uses = {u.split("@")[0] for u in re.findall(r"uses:\s*(\S+)", job)}
     if uses != {"actions/checkout", "aws-actions/configure-aws-credentials"}:

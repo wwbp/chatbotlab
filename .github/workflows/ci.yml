@@ -226,3 +226,63 @@ jobs:
       # back a hazard such as destroy-on-failure.
       - name: Workflow guard checks
         run: python3 infra/terraform/tests/check_workflows.py
+
+  # IAM Access Analyzer on every bootstrap/iam/ policy, rendered as bootstrap
+  # renders it (infra/terraform/bootstrap/validate.sh): CreatePolicy accepts a
+  # policy whose Deny never applies or that names no real action, so the
+  # offline checks above cannot be the only gate. The one job a pull request
+  # may give AWS credentials: the role <prefix>-iam-policy-check (bootstrap)
+  # may only call access-analyzer:ValidatePolicy, which reads nothing in the
+  # account. Not a required check. It skips, with a warning, where there is no
+  # OIDC token or no secrets: a fork's pull request, or ci.yml called by
+  # staging.yml / production.yml (which pass no secrets). Until bootstrap has
+  # created the role, it fails at "Configure AWS credentials".
+  iam-policy-check:
+    name: IAM policy check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Choose the role
+        id: role
+        env:
+          TF_AWS_ACCOUNT_ID: ${{ secrets.TF_AWS_ACCOUNT_ID }}
+          TF_PROJECT_PREFIX: ${{ secrets.TF_PROJECT_PREFIX }}
+        run: |
+          if [[ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" || ! "$TF_AWS_ACCOUNT_ID" =~ ^[0-9]{12}$ || -z "$TF_PROJECT_PREFIX" ]]; then
+            msg="No OIDC token or no TF_AWS_ACCOUNT_ID / TF_PROJECT_PREFIX secret here (a fork's pull request, or a call without secrets): the bootstrap policies were NOT validated. Run infra/terraform/bootstrap/validate.sh before applying bootstrap."
+            echo "::warning title=IAM policy check skipped::$msg"
+            printf '### IAM policy check skipped\n\n%s\n' "$msg" >> "$GITHUB_STEP_SUMMARY"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          {
+            echo "account=$TF_AWS_ACCOUNT_ID"
+            echo "role=arn:aws:iam::${TF_AWS_ACCOUNT_ID}:role/${TF_PROJECT_PREFIX}-iam-policy-check"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        if: steps.role.outputs.skip != 'true'
+
+      - name: Configure AWS credentials
+        if: steps.role.outputs.skip != 'true'
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ steps.role.outputs.role }}
+          role-duration-seconds: 900
+          aws-region: us-east-1
+          allowed-account-ids: ${{ steps.role.outputs.account }}
+
+      # The domains are bootstrap.tfvars' values; the zone ID only has to be
+      # one's shape (validate-policy reads nothing in the account).
+      - name: Validate the bootstrap policies with IAM Access Analyzer
+        if: steps.role.outputs.skip != 'true'
+        env:
+          ACCOUNT_ID: ${{ steps.role.outputs.account }}
+          PROJECT_NAME: ${{ secrets.TF_PROJECT_PREFIX }}
+          SES_FROM_DOMAIN: bot.wwbp.org
+          SITE_DOMAIN: bot.wwbp.org
+          ZONE_NAME: wwbp.org
+          ZONE_ID: Z00000000000000000000
+        run: bash infra/terraform/bootstrap/validate.sh
