@@ -1124,6 +1124,46 @@ def tag_scope_problems(st, environment):
     return problems
 
 
+# Tag-on-create without a CreateAction key: CloudFront's
+# CreateDistributionWithTags authorises TagResource on the new distribution,
+# which has no tags yet. The one statement allowed to match on missing tags
+# (Null aws:ResourceTag/...): exactly that action on distributions, with both
+# tags absent and its own request tags. Accepted residual (README): another
+# project's untagged distribution matches too.
+CF_DISTRIBUTIONS = "arn:aws:cloudfront::<ACCOUNT_ID>:distribution/*"
+
+
+def untagged_create_ok(st, environment):
+    cond = st.get("Condition", {})
+    return (as_list(st.get("Action")) == ["cloudfront:TagResource"]
+            and as_list(st.get("Resource")) == [CF_DISTRIBUTIONS]
+            and own_tags(cond, "RequestTag", environment) and tag_keys_limited(cond)
+            and cond.get("Null") == {"aws:ResourceTag/Project": "true", "aws:ResourceTag/Environment": "true"})
+
+
+def null_tag_problems(st, environment):
+    """An Allow matching on absent resource tags anywhere but the one exception."""
+    nulls = [k for k in st.get("Condition", {}).get("Null", {}) if TAG_KEY.fullmatch(k)]
+    if st.get("Effect") != "Allow" or not nulls or untagged_create_ok(st, environment):
+        return []
+    return [f"an Allow on absent resource tags ({nulls}) is allowed only as cloudfront:TagResource on "
+            f"{CF_DISTRIBUTIONS} with Null true on both aws:ResourceTag/Project and aws:ResourceTag/Environment"]
+
+
+_cf = {"Effect": "Allow", "Action": "cloudfront:TagResource", "Resource": CF_DISTRIBUTIONS,
+       "Condition": {"StringEquals": {"aws:RequestTag/Environment": "test", "aws:RequestTag/Project": "<PREFIX>"},
+                     "Null": {"aws:ResourceTag/Project": "true", "aws:ResourceTag/Environment": "true"},
+                     "ForAllValues:StringEquals": {"aws:TagKeys": ["Environment", "Project"]}}}
+for label, st, ok in (
+    ("CloudFront tag-on-create", _cf, True),
+    ("the pattern on ec2:CreateTags", {**_cf, "Action": "ec2:CreateTags", "Resource": "*"}, False),
+    ("the pattern on cloudfront:UpdateDistribution", {**_cf, "Action": "cloudfront:UpdateDistribution"}, False),
+    ("only one Null key", {**_cf, "Condition": {**_cf["Condition"], "Null": {"aws:ResourceTag/Project": "true"}}}, False),
+):
+    check(bool(null_tag_problems(st, "test")) != ok,
+          f"null_tag_problems: fixture '{label}' should be {'accepted' if ok else 'refused'}")
+
+
 # The validator itself: statements that must be refused, and ones it must pass.
 _tags = lambda kind, op="StringEquals": {op: {f"aws:{kind}/Environment": "test", f"aws:{kind}/Project": "<PREFIX>"}}
 _keys = {"ForAllValues:StringEquals": {"aws:TagKeys": ["Environment", "Project"]}}
@@ -1350,6 +1390,8 @@ for name, policy in policies.items():
             check(action not in ("*", "iam:*"), f"{fname}.json: '{action}' is never allowed")
         for problem in tag_scope_problems(st, environment):
             check(False, f"{fname}.json: {problem}")
+        for problem in null_tag_problems(st, environment):
+            check(False, f"{fname}.json: {problem}")
 
     # Live deployment: denied by name, and by tag where EB names resources
     # unpredictably (instances, security groups, load balancers, Auto Scaling
@@ -1429,13 +1471,10 @@ for name, policy in policies.items():
             check(not extra, f"{fname}.json: unconditioned Allow on '*' outside the allowlist: {extra}")
         if "*" not in as_list(st.get("Resource", [])):
             tagging = [a for a in actions if any(fnmatchcase(t, a) for t in TAGGING_ACTIONS)]
-            # Tag-on-create without a CreateAction key (CloudFront): only a
-            # resource with no Project tag yet, and only with its own tags.
-            untagged_only = (own_tags(cond, "RequestTag", environment)
-                             and cond.get("Null", {}).get("aws:ResourceTag/Project") == "true")
+            untagged_only = untagged_create_ok(st, environment)
             check(not tagging or ((own_tags(cond, "ResourceTag", environment) or untagged_only) and tag_keys_limited(cond)),
                   f"{fname}.json: {tagging} on named resources needs own aws:ResourceTag (or own aws:RequestTag on a "
-                  f"resource with no Project tag) and aws:TagKeys conditions")
+                  f"distribution with no Project or Environment tag) and aws:TagKeys conditions")
         for a in actions:
             check(not DISTRIBUTION_WRITE.search(a) or tagged,
                   f"{fname}.json: {a} may only be allowed tag-scoped to Environment={environment}")
