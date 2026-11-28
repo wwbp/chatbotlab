@@ -47,6 +47,8 @@ terraform {
 
 provider "aws" {
   region = var.aws_region
+  # Checked again when a saved plan is applied, whatever credentials are set then.
+  allowed_account_ids = [var.account_id]
 }
 
 variable "aws_region" {
@@ -59,6 +61,12 @@ variable "aws_region" {
 # the CI workflows pass it from the TF_PROJECT_PREFIX secret.
 variable "project_name" {
   type = string
+  # 37 characters at most: <project_name>-terraform-apply-production is a
+  # role name (64), and the state bucket's name is lowercase.
+  validation {
+    condition     = can(regex("^[a-z0-9][a-z0-9-]{0,36}$", var.project_name))
+    error_message = "project_name: lowercase letters, digits and -, 37 characters at most."
+  }
 }
 
 # The 12-digit account the roles are for (TF_AWS_ACCOUNT_ID). Credentials for
@@ -72,10 +80,34 @@ variable "account_id" {
 }
 
 # The remaining placeholders in iam/*.json.
-variable "ses_from_domain" { type = string }
-variable "site_domain" { type = string }
-variable "zone_name" { type = string }
-variable "zone_id" { type = string }
+variable "ses_from_domain" {
+  type = string
+  validation {
+    condition     = trimspace(var.ses_from_domain) != ""
+    error_message = "ses_from_domain must be set."
+  }
+}
+variable "site_domain" {
+  type = string
+  validation {
+    condition     = trimspace(var.site_domain) != ""
+    error_message = "site_domain must be set."
+  }
+}
+variable "zone_name" {
+  type = string
+  validation {
+    condition     = trimspace(var.zone_name) != ""
+    error_message = "zone_name must be set."
+  }
+}
+variable "zone_id" {
+  type = string
+  validation {
+    condition     = trimspace(var.zone_id) != ""
+    error_message = "zone_id must be set."
+  }
+}
 
 data "aws_caller_identity" "current" {
   lifecycle {
@@ -102,6 +134,12 @@ resource "aws_s3_bucket" "terraform_state" {
 
 resource "aws_s3_bucket_versioning" "terraform_state" {
   bucket = aws_s3_bucket.terraform_state.id
+
+  # Destroying this would quietly unprotect the bucket (versioning: suspend it).
+  lifecycle {
+    prevent_destroy = true
+  }
+
   versioning_configuration {
     status = "Enabled"
   }
@@ -109,15 +147,28 @@ resource "aws_s3_bucket_versioning" "terraform_state" {
 
 resource "aws_s3_bucket_server_side_encryption_configuration" "terraform_state" {
   bucket = aws_s3_bucket.terraform_state.id
+
+  # Destroying this would quietly unprotect the bucket (versioning: suspend it).
+  lifecycle {
+    prevent_destroy = true
+  }
+
   rule {
     apply_server_side_encryption_by_default {
       sse_algorithm = "AES256"
     }
+    bucket_key_enabled = true
   }
 }
 
 resource "aws_s3_bucket_public_access_block" "terraform_state" {
-  bucket                  = aws_s3_bucket.terraform_state.id
+  bucket = aws_s3_bucket.terraform_state.id
+
+  # Destroying this would quietly unprotect the bucket (versioning: suspend it).
+  lifecycle {
+    prevent_destroy = true
+  }
+
   block_public_acls       = true
   block_public_policy     = true
   ignore_public_acls      = true
@@ -203,15 +254,9 @@ resource "aws_iam_role" "apply" {
   # No permissions_boundary: the boundary caps the roles the stack creates.
   tags = local.tags[each.key]
 
+  # Trust files hold only <ACCOUNT_ID> (12 digits), so their size is fixed:
+  # tests/check_workflows.py checks it, and that they have no other placeholder.
   lifecycle {
-    precondition {
-      condition     = !can(regex("<[A-Z_]+>", local.docs["apply-${each.key}-trust"]))
-      error_message = "iam/apply-${each.key}-trust.json still has a placeholder after rendering."
-    }
-    precondition {
-      condition     = local.size["apply-${each.key}-trust"] <= 2048
-      error_message = "iam/apply-${each.key}-trust.json renders to ${local.size["apply-${each.key}-trust"]} characters; IAM allows 2048."
-    }
     precondition {
       condition     = jsondecode(local.docs["apply-${each.key}-trust"]).Statement[0].Principal.Federated == data.aws_iam_openid_connect_provider.github.arn
       error_message = "iam/apply-${each.key}-trust.json must trust the account's GitHub OIDC provider."
