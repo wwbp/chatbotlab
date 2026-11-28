@@ -148,6 +148,37 @@ def test_sql_without_connection_settings_refuses(runner, monkeypatch, capfd):
     assert SECRET not in capfd.readouterr().out
 
 
+FAKE_MODULE = """
+class Refuse(Exception):
+    pass
+
+class Conn:
+    host, database = "target.example", "chatbot_db"
+
+def connect(role):
+    return Conn()
+
+def query(conn, sql, writable=False):
+    return [["1", "PARTICIPANT_TEXT_123"], ["2", None]]
+
+def _stop_children():
+    pass
+"""
+
+
+def test_sql_never_prints_row_contents(runner, monkeypatch, tmp_path, capfd):
+    # The task's log is CloudWatch, readable more widely than study data:
+    # a query's rows (participant text) must never reach it, only a count.
+    fake = tmp_path / "fake_dbcopy_module.py"
+    fake.write_text(FAKE_MODULE)
+    monkeypatch.setattr(runner.module, "DBCOPY", fake)
+    code, _ = runner({}, "sql", "source", "SELECT id, text FROM chatbot_utterance")
+    out = capfd.readouterr()
+    assert code == 0
+    assert "PARTICIPANT_TEXT_123" not in out.out + out.err
+    assert "2 row(s)" in out.out
+
+
 def test_unknown_command_is_refused(runner):
     with pytest.raises(SystemExit) as exit_info:
         runner({}, "drop-everything")
