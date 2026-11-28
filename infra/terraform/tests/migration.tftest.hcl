@@ -493,3 +493,24 @@ run "window_refuses_an_unencrypted_snapshot" {
 
   expect_failures = [aws_db_instance.migration_source]
 }
+
+# The integrity check must stop the task: the script runs under set -eu, a
+# SHA-256 mismatch exits non-zero, and nothing swallows a failure.
+run "task_stops_on_a_failed_integrity_check" {
+  command = plan
+
+  variables {
+    migration_window = true
+  }
+
+  assert {
+    condition = alltrue([
+      for c in jsondecode(output.migration_runner.task_definition).containerDefinitions :
+      startswith(c.entryPoint[2], "set -eu\n")
+      && can(regex("\\| sha256sum -c - \\|\\| exit [1-9]\n", c.entryPoint[2]))
+      && !strcontains(c.entryPoint[2], "|| true")
+      && !strcontains(c.entryPoint[2], "set +e")
+    ])
+    error_message = "The task script must start with set -eu and exit non-zero when the scripts' SHA-256 does not match."
+  }
+}
