@@ -3,7 +3,7 @@
 #
 # Elastic Beanstalk manages the EC2 instances, load balancer, auto-scaling
 # group, and health monitoring for me. I give it a Docker platform so it runs
-# the existing Dockerfile from the generic_chatbot/ directory.
+# the existing Dockerfile from the chatbotlab/ directory.
 #
 # I inject every environment variable the application needs directly into the
 # EB environment configuration. Terraform resolves all the values (database

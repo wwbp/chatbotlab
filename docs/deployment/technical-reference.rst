@@ -189,7 +189,7 @@ Application stack
 
 **nginx sets ``X-Forwarded-Proto: https`` unconditionally** (hardcoded, not proxied from the incoming header). This tells Django's ``SECURE_PROXY_SSL_HEADER`` check that the connection is HTTPS even though CloudFront → EB traffic travels over plain HTTP on the AWS backbone.
 
-**Database connection pooling is disabled (``CONN_MAX_AGE = 0``).** Django's async (ASGI) stack with MySQL is thread-sensitive: all ORM calls are serialized through a single shared thread per worker. Reusing connections across requests causes state corruption under concurrent load. See the comment in ``api/generic_chatbot/settings.py`` for details.
+**Database connection pooling is disabled (``CONN_MAX_AGE = 0``).** Django's async (ASGI) stack with MySQL is thread-sensitive: all ORM calls are serialized through a single shared thread per worker. Reusing connections across requests causes state corruption under concurrent load. See the comment in ``api/chatbotlab/settings.py`` for details.
 
 
 Environment variables
@@ -264,10 +264,10 @@ Terraform sets the application's environment variables on the Elastic Beanstalk 
 Secrets
 -------
 
-No secret value is in Terraform state, the plan, a workflow or the Elastic Beanstalk configuration. The environment gets only the secrets' names, and ``api/generic_chatbot/aws_secrets.py`` reads the values once per process at start, with the instance role:
+No secret value is in Terraform state, the plan, a workflow or the Elastic Beanstalk configuration. The environment gets only the secrets' names, and ``api/chatbotlab/aws_secrets.py`` reads the values once per process at start, with the instance role:
 
 - ``APP_SECRET_ID`` names ``<prefix>-<environment>/app``, one JSON object with ``SECRET_KEY`` (required) and, when used, ``OPENAI_API_KEY``, ``ANTHROPIC_API_KEY`` and ``SURVEY_INGEST_TOKEN``. Any other key stops the app (a typo would otherwise switch a provider off silently).
-- ``DATABASE_SECRET_ID`` names the secret RDS keeps the master user in (``manage_master_user_password`` in ``rds.tf``). RDS rotates it every 7 days and the old password stops working at once; the app's MySQL backend (``api/generic_chatbot/db/base.py``) reads the secret again when a connection is refused with error 1045.
+- ``DATABASE_SECRET_ID`` names the secret RDS keeps the master user in (``manage_master_user_password`` in ``rds.tf``). RDS rotates it every 7 days and the old password stops working at once; the app's MySQL backend (``api/chatbotlab/db/base.py``) reads the secret again when a connection is refused with error 1045.
 
 When a name is set, its secret is required: a missing secret or value, or no permission, stops the app at start (the deploy then fails its health check). Without the names (local development, CI, and the hand-built live environment until the cutover) the same variables are read from the environment.
 

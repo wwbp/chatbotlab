@@ -116,7 +116,7 @@ resource "aws_iam_role_policy" "eb_instance_application_access" {
   })
 }
 
-# Reading this environment's secrets at start (api/generic_chatbot/aws_secrets.py):
+# Reading this environment's secrets at start (api/chatbotlab/aws_secrets.py):
 # the application secret and any other under <project>-<environment>/
 # (secrets.tf), and the master user secret RDS keeps for this database. Never
 # another environment's, and never a write. A separate policy so the

@@ -34,7 +34,7 @@ HIDDEN_READ = re.compile(
 )
 # settings.py's _csv_env(name, default) reads its argument; PY_READ catches
 # each _csv_env("X", ...) call instead.
-ALLOWED_HIDDEN = {("generic_chatbot/settings.py", 'getenv(name, "")')}
+ALLOWED_HIDDEN = {("chatbotlab/settings.py", 'getenv(name, "")')}
 
 
 def deployed_python():

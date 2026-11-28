@@ -167,7 +167,7 @@ def django(code, server, db, password):
     """Run a snippet in a fresh Django process pointed at one of the test DBs."""
     env = {
         **os.environ,
-        "DJANGO_SETTINGS_MODULE": "generic_chatbot.settings",
+        "DJANGO_SETTINGS_MODULE": "chatbotlab.settings",
         "DATABASE_HOST": server.host,
         "DATABASE_PORT": server.port,
         "DATABASE_NAME": db,

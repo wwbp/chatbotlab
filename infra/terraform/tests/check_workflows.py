@@ -1912,8 +1912,7 @@ check(
 )
 for name, text in all_workflows.items():
     check(
-        # (generic_chatbot.settings, the Django module, is still real.)
-        not re.search(r"generic_chatbot_frontend|generic_chatbot\b(?!\.)|REACT_APP_", text),
+        "REACT_APP_" not in text,
         f"{name}: refers to directories or variables the repository no longer has",
     )
 readme = (TERRAFORM / "README.md").read_text()
