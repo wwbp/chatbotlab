@@ -27,7 +27,7 @@ variables {
   project_name    = "chatbotlab"
   account_id      = "123456789012"
   ses_from_domain = "bot.example.org"
-  site_domain     = "bot.example.org"
+  site_domain     = "site.example.org" # not ses_from_domain: a swap must show
   zone_name       = "example.org"
   zone_id         = "Z0123456789ABCDEFGHIJ"
 }
@@ -89,7 +89,7 @@ run "policies_are_the_committed_files_rendered" {
       jsondecode(p.policy) == jsondecode(replace(replace(replace(replace(replace(replace(
         file("iam/${stem}.json"),
         "<ACCOUNT_ID>", "123456789012"), "<PREFIX>", "chatbotlab"), "<SES_FROM_DOMAIN>", "bot.example.org"),
-      "<SITE_DOMAIN>", "bot.example.org"), "<ZONE_NAME>", "example.org"), "<ZONE_ID>", "Z0123456789ABCDEFGHIJ"))
+      "<SITE_DOMAIN>", "site.example.org"), "<ZONE_NAME>", "example.org"), "<ZONE_ID>", "Z0123456789ABCDEFGHIJ"))
     ])
     error_message = "policy content comes from bootstrap/iam/<stem>.json, placeholders replaced"
   }
@@ -204,4 +204,24 @@ run "refuses_an_oidc_provider_without_the_sts_audience" {
   }
 
   expect_failures = [data.aws_iam_openid_connect_provider.github]
+}
+
+run "refuses_a_prefix_that_cannot_name_the_bucket" {
+  command = plan
+
+  variables {
+    project_name = "ChatbotLab" # bucket names are lowercase
+  }
+
+  expect_failures = [var.project_name]
+}
+
+run "refuses_an_empty_domain" {
+  command = plan
+
+  variables {
+    site_domain = ""
+  }
+
+  expect_failures = [var.site_domain]
 }

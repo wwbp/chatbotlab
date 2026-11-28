@@ -278,13 +278,6 @@ check(
     and "exit 1" in block(bootstrap_step, re.escape('if [[ "$legacy" != "0" ]]; then')),
     "deploy-infrastructure.yml: the bootstrap step must exit 1 while the old <prefix>/terraform.tfstate exists",
 )
-# The state bucket is shared; the test role may not create it, so a test run
-# that finds it missing stops before the create call.
-refuse = block(bootstrap_step, re.escape('elif [[ "$ENVIRONMENT" != "production" ]]; then'))
-check(
-    "exit 1" in refuse and bootstrap_step.find(refuse) < bootstrap_step.find("aws s3api create-bucket") if refuse else False,
-    "deploy-infrastructure.yml: the bootstrap step must exit 1 before create-bucket unless the environment is production",
-)
 choices = re.search(r"\n      environment:\n(?:        .*\n)*?        options:\n((?:          - .*\n)+)", deploy)
 check(
     choices and sorted(re.findall(r"- (\w+)", choices.group(1))) == ["production", "test"],
@@ -1316,25 +1309,29 @@ for name, policy in policies.items():
                   for st in policy["Statement"]),
               f"{fname}.json: must deny ec2:DescribeInstanceAttribute / DescribeLaunchTemplateVersions unless tagged Environment={environment}")
         # One state bucket holds both environments' state and production's
-        # backups (<PREFIX>/production/backups/). The test role reads and
-        # writes only <PREFIX>/test/, may not create or reconfigure the bucket
-        # (production's first apply, or an administrator, creates it), and
-        # may not list another environment's keys.
+        # backups (<PREFIX>/production/backups/). Each role reads and writes
+        # only its own <PREFIX>/<env>/, may not create or reconfigure the
+        # bucket (bootstrap/ creates it, applied by a person), and may not
+        # list another environment's keys.
         if environment == "test":
             check(denies(policy, "s3:GetObject", f"{STATE_BUCKET}/<PREFIX>/production/backups/20261127T000000Z/data/x"),
                   f"{fname}.json: must deny production's backups in the state bucket")
-            for action in ("s3:CreateBucket", "s3:DeleteBucket", "s3:DeleteBucketPolicy", "s3:PutBucketPolicy",
-                           "s3:PutBucketVersioning", "s3:PutBucketPublicAccessBlock", "s3:PutEncryptionConfiguration",
-                           "s3:PutLifecycleConfiguration", "s3:PutBucketAcl"):
-                check(denies(policy, action, STATE_BUCKET) and not matching(policy, "Allow", action, STATE_BUCKET),
-                      f"{fname}.json: must deny (and not allow) {action} on the shared state bucket")
-            check(any(st.get("Effect") == "Deny" and "s3:ListBucket" in as_list(st.get("Action"))
-                      and STATE_BUCKET in as_list(st.get("Resource"))
-                      and sorted(as_list(st.get("Condition", {}).get("StringNotLike", {}).get("s3:prefix", [])))
-                      == ["<PREFIX>/test/*", "env:/*"]
-                      and st["Condition"].get("Null") == {"s3:prefix": "false"}
-                      for st in policy["Statement"]),
-                  f"{fname}.json: must deny s3:ListBucket on the state bucket for any s3:prefix but <PREFIX>/test/* (and env:/*)")
+        # Both environments: bootstrap/ creates and configures the bucket.
+        for action in ("s3:CreateBucket", "s3:DeleteBucket", "s3:DeleteBucketPolicy", "s3:PutBucketPolicy",
+                       "s3:PutBucketVersioning", "s3:PutBucketPublicAccessBlock", "s3:PutEncryptionConfiguration",
+                       "s3:PutLifecycleConfiguration", "s3:PutBucketAcl"):
+            check(denies(policy, action, STATE_BUCKET) and not matching(policy, "Allow", action, STATE_BUCKET),
+                  f"{fname}.json: must deny (and not allow) {action} on the shared state bucket")
+        # Production also lists the old project-wide key (the legacy check).
+        listable = (["<PREFIX>/test/*", "env:/*"] if environment == "test"
+                    else ["<PREFIX>/production/*", "<PREFIX>/terraform.tfstate", "env:/*"])
+        check(any(st.get("Effect") == "Deny" and "s3:ListBucket" in as_list(st.get("Action"))
+                  and STATE_BUCKET in as_list(st.get("Resource"))
+                  and sorted(as_list(st.get("Condition", {}).get("StringNotLike", {}).get("s3:prefix", [])))
+                  == sorted(listable)
+                  and st["Condition"].get("Null") == {"s3:prefix": "false"}
+                  for st in policy["Statement"]),
+              f"{fname}.json: must deny s3:ListBucket on the state bucket for any s3:prefix but {listable}")
         # Name-scoped services: its own resources yes, anyone else's no.
         for action, what in (("rds:DeleteDBInstance", "rds"), ("elasticache:DeleteServerlessCache", "cache"),
                              ("elasticbeanstalk:TerminateEnvironment", "eb-env"),
@@ -1501,8 +1498,12 @@ check('data "aws_iam_openid_connect_provider" "github"' in bootstrap_tf
       and 'resource "aws_iam_openid_connect_provider"' not in bootstrap_tf,
       "bootstrap/main.tf: the GitHub OIDC provider is shared with other projects: a data source, never a resource")
 for name, text in all_workflows.items():
-    check(not re.search(r"(-chdir=|cd )\S*bootstrap\b[^\n]*\b(plan|apply|import)\b", text),
-          f"{name}: must not plan or apply bootstrap/ (a person does, with administrator credentials)")
+    # -chdir=, cd (on the same line or an earlier one) or working-directory:
+    # any plan/apply/import/state after a step enters bootstrap/.
+    for m in re.finditer(r"(-chdir=|\bcd\s+|working-directory:\s*)\S*bootstrap\b", text):
+        rest = text[m.start():].split("\n      - ", 1)[0]
+        check(not re.search(r"\bterraform\b[^\n]*\b(plan|apply|import|state|destroy)\b", rest),
+              f"{name}: must not plan or apply bootstrap/ (a person does, with administrator credentials)")
 check("terraform -chdir=bootstrap test" in all_workflows["ci.yml"],
       "ci.yml: the Terraform test job must run bootstrap's offline tests (terraform -chdir=bootstrap test)")
 # Its state sits in the shared state bucket, outside every key an apply role
@@ -1511,7 +1512,8 @@ _bootstrap_key = re.search(r'backend "s3" \{[^}]*key\s*=\s*"([^"]+)"[^}]*use_loc
 check(_bootstrap_key, "bootstrap/main.tf: needs an s3 backend with a fixed key and use_lockfile = true")
 for name, policy in policies.items():
     for obj in ([_bootstrap_key.group(1), _bootstrap_key.group(1) + ".tflock"] if _bootstrap_key else []):
-        for action in ("s3:GetObject", "s3:PutObject", "s3:DeleteObject"):
+        for action in ("s3:GetObject", "s3:GetObjectVersion", "s3:GetObjectAcl", "s3:PutObject", "s3:PutObjectAcl",
+                       "s3:DeleteObject", "s3:DeleteObjectVersion", "s3:RestoreObject"):
             check(not allows(policy, action, f"{STATE_BUCKET}/{obj}"),
                   f"{name}: allows {action} on the bootstrap state {obj}")
 # Credentials must outlast a first production apply, and may not ask for more
@@ -1522,6 +1524,53 @@ for name, text in infra_workflows.items():
     check(_max_session and _duration and 3600 < int(_duration.group(1)) <= int(_max_session.group(1)),
           f"{name}: Configure AWS credentials needs role-duration-seconds above 3600 and at most the apply "
           "roles' max_session_duration in bootstrap/main.tf")
+# The state bucket holds every environment's state and production's backups:
+# it may never be destroyed, emptied, unversioned or public. Destroying the
+# versioning resource suspends versioning, so each part is prevent_destroy.
+def tf_block(text, header):
+    start = text.find(header + " {")
+    if start < 0:
+        return ""
+    depth, i = 0, text.index("{", start)
+    for j in range(i, len(text)):
+        depth += {"{": 1, "}": -1}.get(text[j], 0)
+        if depth == 0:
+            return text[start:j + 1]
+    return text[start:]
+
+
+for res in ("aws_s3_bucket", "aws_s3_bucket_versioning", "aws_s3_bucket_server_side_encryption_configuration",
+            "aws_s3_bucket_public_access_block"):
+    body = tf_block(bootstrap_tf, f'resource "{res}" "terraform_state"')
+    check(re.search(r"prevent_destroy\s*=\s*true", body),
+          f"bootstrap/main.tf: {res}.terraform_state needs lifecycle prevent_destroy = true")
+check(not re.search(r"force_destroy\s*=\s*true", tf_block(bootstrap_tf, 'resource "aws_s3_bucket" "terraform_state"')),
+      "bootstrap/main.tf: the state bucket must not set force_destroy")
+check(re.search(r'status\s*=\s*"Enabled"', tf_block(bootstrap_tf, 'resource "aws_s3_bucket_versioning" "terraform_state"')),
+      "bootstrap/main.tf: state bucket versioning must be Enabled")
+check(re.search(r"bucket_key_enabled\s*=\s*true",
+                tf_block(bootstrap_tf, 'resource "aws_s3_bucket_server_side_encryption_configuration" "terraform_state"')),
+      "bootstrap/main.tf: state bucket encryption needs bucket_key_enabled = true")
+_pab = tf_block(bootstrap_tf, 'resource "aws_s3_bucket_public_access_block" "terraform_state"')
+for flag in ("block_public_acls", "block_public_policy", "ignore_public_acls", "restrict_public_buckets"):
+    check(re.search(rf"{flag}\s*=\s*true", _pab), f"bootstrap/main.tf: state bucket public access block needs {flag} = true")
+# The account is checked again at apply time, not only when planning: a saved
+# plan applied with other credentials is refused by the provider.
+check(re.search(r"allowed_account_ids\s*=\s*\[var\.account_id\]", tf_block(bootstrap_tf, 'provider "aws"')),
+      "bootstrap/main.tf: the aws provider needs allowed_account_ids = [var.account_id]")
+# Trust policies render only <ACCOUNT_ID> (12 digits), so the size check above
+# is exact for them and no precondition is needed in bootstrap/.
+for env_name in ENVIRONMENTS:
+    _trust = (IAM / f"apply-{env_name}-trust.json").read_text()
+    check(set(re.findall(r"<[A-Z_]+>", _trust)) <= {"<ACCOUNT_ID>"},
+          f"bootstrap/iam/apply-{env_name}-trust.json: may hold no placeholder but <ACCOUNT_ID>")
+# Only bootstrap/ creates or configures the state bucket: no workflow, no apply role.
+for name, text in infra_workflows.items():
+    for call in ("create-bucket", "put-bucket-versioning", "put-bucket-encryption", "put-public-access-block"):
+        check(f"aws s3api {call}" not in text, f"{name}: must not run aws s3api {call} (bootstrap/ owns the state bucket)")
+check("exit 1" in block(bootstrap_step, re.escape('if ! aws s3api head-bucket --bucket "$BUCKET"')),
+      "deploy-infrastructure.yml: the bootstrap step must exit 1 when the state bucket is missing")
+
 # The owner's setup applies bootstrap with Terraform; no hand-rendered policies.
 _setup = _readme.split("### One-time setup (the owner)", 1)[-1].split("\n### ", 1)[0]
 check("s/<ACCOUNT_ID>/" not in _readme and "create-policy" not in _readme and "attach-role-policy" not in _readme,
