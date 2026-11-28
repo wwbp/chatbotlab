@@ -2101,6 +2101,32 @@ check("run --timeout" in step7 and " copy" in step7 and "dbcopy.py" not in step7
       "data-migration.rst: step 7 runs the copy with the in-AWS runner and a time limit")
 check("scripts/migration/runner.py --run-dir" in runbook.split("Fallback: from a workstation\n", 1)[-1],
       "data-migration.rst: the workstation fallback must go through runner.py (time limit and retries)")
+# The run() helper: refuses anything but a task ARN, waits a bounded time,
+# and passes only exit code 0 (apt failing is 100, which "ends in 0" accepted).
+_runner = runbook.split("The in-AWS runner\n", 1)[-1].split("\nAccounts and grants\n", 1)[0]
+check(all(n in _runner for n in ('case "$T" in arn:aws:ecs:*)', "for i in $(seq 1 ", '[ "$code" = "0" ]')),
+      "data-migration.rst: run() must check the task ARN, bound its wait, and accept exactly exit code 0")
+check("80/443" not in runbook and "80 and 443" not in runbook,
+      "data-migration.rst: the runner's egress is 443 only (migration.tf)")
+# Each attempt has its own snapshot, newer than its freeze; a rolled-back
+# attempt closes the window and deletes its copy.
+check("migration_source_snapshot" in runbook and "migration_freeze_time" in runbook,
+      "data-migration.rst: the window's apply names this attempt's snapshot and the freeze time")
+_glance = runbook.split("Rollback at a glance\n", 1)[-1].split("\nTimings\n", 1)[0]
+check("migration_window = false" in _glance and "delete-db-snapshot" in _glance,
+      "data-migration.rst: the rollback table must close the window and delete this attempt's snapshot copy")
+# Nothing reaches the old database: every security group it has, not one.
+check("VpcSecurityGroups[].VpcSecurityGroupId" in runbook,
+      "data-migration.rst: the freeze proof must check every security group of the old database")
+# The new app stays down while the copy runs (migration.tf scales it to 0).
+_step6 = runbook.split("6. **Empty the new database.**", 1)[-1].split("\n7. ", 1)[0]
+check("describe-network-interfaces" in _step6 and "app-instances" in _step6,
+      "data-migration.rst: before emptying the target, prove the new app has no instance (no ENI in its group)")
+_facts = runbook.split("Facts to establish first\n", 1)[-1].split("\nThe in-AWS runner\n", 1)[0]
+check("DBParameterGroups" in _facts,
+      "data-migration.rst: confirm the old database runs the default parameter group (the restored copy does)")
+check("ecs:RunTask" in (TERRAFORM / "README.md").read_text(),
+      "README.md: the migration window's known limits must name the PassRole + ecs:RunTask residual")
 check(
     not re.search(r"Deployment branches\*\*[^.]*`staging`[^.]*production|production[^.]*Deployment branches\*\*[^.]*`staging`", readme),
     "README.md: production may deploy only from main",
