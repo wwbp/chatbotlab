@@ -2092,8 +2092,13 @@ check("same AWS account" in runbook
       "data-migration.rst: the rehearsal restores an encrypted copy (copy-db-snapshot --kms-key-id) named "
       "<prefix>-test-migration-source through migration_window, in the same AWS account, with the test "
       "Environment's deployment branches set to ``main`` only")
-check(0 <= step13.find("delete-db-snapshot --db-snapshot-identifier $SRC") < step13.find("Destroy Infrastructure"),
-      "data-migration.rst: step 13 must delete the rehearsal's snapshot copy and destroy the test stack")
+# The data source reads $SRC on every plan while the window is open: delete
+# it only after the stack is destroyed, or the destroy's plan fails and
+# leaves a stack holding real data.
+check(0 <= step13.find("Destroy Infrastructure") < step13.find("delete-db-snapshot --db-snapshot-identifier $SRC"),
+      "data-migration.rst: step 13 must destroy the test stack first, then delete the rehearsal's snapshot copy")
+check("12. **Check and close the window.**" not in runbook,
+      "data-migration.rst: step 12 no longer closes the window (step 10 does)")
 # The window's copy runs inside AWS, with a time limit per step; the
 # workstation path only as a fallback, and also through runner.py.
 step7 = runbook.split("7. **Copy and prove it", 1)[-1].split("\n8. ", 1)[0]
