@@ -1,0 +1,67 @@
+{
+  "superuser": {
+    "index": {
+      "Study setup": {
+        "Bots": "add change",
+        "Personas": "add change",
+        "Moderation switch": "change",
+        "Survey ingest tokens": "add change"
+      },
+      "Participant data": {
+        "Studies": "view",
+        "Conversations": "view",
+        "Utterances": "view",
+        "Survey responses": "view",
+        "Keystrokes": "view",
+        "Avatars": "view"
+      },
+      "Oversight": {
+        "Access logs": "view",
+        "Users": "add change",
+        "Groups": "add change"
+      }
+    },
+    "forbidden": []
+  },
+  "config_editor": {
+    "index": {
+      "Study setup": {
+        "Bots": "add change",
+        "Personas": "add change",
+        "Moderation switch": "change"
+      }
+    },
+    "forbidden": [
+      "/api/admin/studies/",
+      "/api/admin/chatbot/conversation/",
+      "/api/admin/chatbot/utterance/",
+      "/api/admin/chatbot/surveyingesttoken/",
+      "/api/admin/chatbot/accesslog/",
+      "/api/admin/auth/user/"
+    ]
+  },
+  "data_viewer": {
+    "index": {
+      "Study setup": {
+        "Bots": "view",
+        "Personas": "view",
+        "Moderation switch": "view"
+      },
+      "Participant data": {
+        "Studies": "view",
+        "Conversations": "view",
+        "Utterances": "view",
+        "Survey responses": "view",
+        "Keystrokes": "view",
+        "Avatars": "view"
+      }
+    },
+    "forbidden": [
+      "/api/admin/chatbot/bot/add/",
+      "/api/admin/chatbot/persona/add/",
+      "/api/admin/chatbot/surveyingesttoken/",
+      "/api/admin/chatbot/accesslog/",
+      "/api/admin/auth/user/"
+    ]
+  }
+}
