@@ -44,6 +44,7 @@ Key Features
    :caption: Deploying ChatbotLab
 
    deployment/index
+   naming
 
 .. toctree::
    :maxdepth: 2

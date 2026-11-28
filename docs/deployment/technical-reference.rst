@@ -42,7 +42,7 @@ AWS resources provisioned
 
 All resources are provisioned by Terraform in ``infra/terraform/``. The name prefix for all
 resources is ``{PROJECT_PREFIX}-production``, where ``{PROJECT_PREFIX}`` is the value of
-``var.project_name`` (supplied to the workflows via the ``TF_PROJECT_PREFIX`` secret).
+``var.project_name``, ``chatbotlab`` (supplied to the workflows via the ``TF_PROJECT_PREFIX`` secret; see :doc:`../naming`).
 
 .. list-table::
    :header-rows: 1
