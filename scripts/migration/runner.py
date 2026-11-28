@@ -36,7 +36,13 @@ from pathlib import Path
 DBCOPY = Path(__file__).with_name("dbcopy.py")
 TIMED_OUT = 124
 GRACE = 30  # seconds between SIGTERM and SIGKILL; under the task's stopTimeout
+# Before a restore retry: the stopped restore's session can stay open on the
+# server for a while, and reset-target refuses while it does.
+RESET_POLLS = 10
+RESET_WAIT = 30
+BUSY = "other session(s) are connected"
 _running = []
+record_dir = None  # printed if the task is stopped
 
 
 def scrub(text):
@@ -68,7 +74,7 @@ def _stop(proc):
     proc.wait()
 
 
-def run_once(argv, timeout):
+def run_once(argv, timeout, lines=None):
     proc = subprocess.Popen(
         argv,
         stdout=subprocess.PIPE,
@@ -82,6 +88,8 @@ def run_once(argv, timeout):
     def pump():
         for line in proc.stdout:
             say(line.rstrip("\n"))
+            if lines is not None:
+                lines.append(line)
 
     reader = threading.Thread(target=pump, daemon=True)
     reader.start()
@@ -93,11 +101,23 @@ def run_once(argv, timeout):
     finally:
         _running.remove(proc)
     reader.join(5)
+    if code < 0:  # killed by a signal (OOM, kill -9): a crash, never retried
+        say(f"runner: step killed by {signal.Signals(-code).name}")
+        code = 2
     return code
 
 
 def dbcopy(args, step, *options):
-    return [sys.executable, str(DBCOPY), "--run-dir", str(args.run_dir), step, *options]
+    # -u: unbuffered, so a step's last lines reach the log even if it is killed
+    return [
+        sys.executable,
+        "-u",
+        str(DBCOPY),
+        "--run-dir",
+        str(args.run_dir),
+        step,
+        *options,
+    ]
 
 
 def run_step(args, step, *options, before_retry=None):
@@ -121,7 +141,22 @@ def copy(args):
     confirm = f"{os.environ.get('MIG_TARGET_HOST', '')}/{os.environ.get('MIG_TARGET_DATABASE', '')}"
 
     def reset():
-        return run_step(args, "reset-target", "--confirm", confirm)
+        for poll in range(1, RESET_POLLS + 1):
+            lines = []
+            say(f"runner: reset-target (try {poll}/{RESET_POLLS})")
+            command = dbcopy(args, "reset-target", "--confirm", confirm)
+            code = run_once(command, args.timeout, lines)
+            if (
+                code != 2
+                or not any(BUSY in line for line in lines)
+                or poll == RESET_POLLS
+            ):
+                return code
+            say(
+                f"runner: the stopped restore's session is still open; waiting {RESET_WAIT}s"
+            )
+            time.sleep(RESET_WAIT)
+        return 2
 
     snapshot = os.environ.get("MIG_SNAPSHOT_ID", "")
     for step, options, before_retry in (
@@ -178,10 +213,12 @@ def print_record(run_dir):
             say(path.read_text().rstrip("\n"))
 
 
-def _terminate(signum, _frame):
-    """The task is being stopped: stop the step too, and fail."""
+def terminate(signum, _frame):
+    """The task is being stopped: stop the step too, keep the record, fail."""
     for proc in _running:
         _stop(proc)
+    if record_dir is not None:
+        print_record(record_dir)
     say(f"RUNNER FAILED: stopped by {signal.Signals(signum).name}", sys.stderr)
     sys.exit(2)
 
@@ -201,10 +238,12 @@ def main(argv=None):
     query.add_argument("text")
     args = parser.parse_args(argv)
 
-    signal.signal(signal.SIGTERM, _terminate)
+    signal.signal(signal.SIGTERM, terminate)
     if args.command == "sql":
         code = sql(args)
     else:
+        global record_dir  # read by the SIGTERM handler
+        record_dir = args.run_dir
         if args.command == "check":
             code = run_step(args, "preflight", "--allow-non-empty-target")
         else:
