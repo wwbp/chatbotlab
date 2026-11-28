@@ -92,7 +92,12 @@ for path in "$here"/iam/*.json; do
       echo "::error::iam/$stem.json: $type $code at $at: $(jq -r .findingDetails <<<"$f")" >&2
       failed=1
     fi
-  done < <(jq -c '.findings[] | . + {at: ([.locations[]?.path | map(.value // .key // .index | tostring) | join(".")] | join(", "))}' <<<"$out")
+  done < <(jq -c '.findings[] | . + {at: ([.locations[]? | .path // [] | map(.value // .key // .index | tostring) | join(".")] | join(", "))}' <<<"$out")
+  # A jq error inside < <(...) is not seen by set -e: count instead.
+  if [[ "$count" != "$(jq '.findings | length' <<<"$out")" ]]; then
+    echo "::error::iam/$stem.json: read $count of $(jq '.findings | length' <<<"$out") findings" >&2
+    failed=1
+  fi
   echo "iam/$stem.json: $count finding(s)"
 done
 
