@@ -2082,21 +2082,25 @@ check("immediately after" in switch and "no other production apply" in switch,
       "data-migration.rst: step c must be applied right after the alias move, with no other production apply between")
 rehearsal_source = runbook.split("Rehearsal source\n", 1)[-1].split("\nProcedure\n", 1)[0]
 step13 = runbook.split("13. **Rehearsal before production.**", 1)[-1].split("\n14. ", 1)[0]
-# The source sits in the test stack's subnet group but is not in its state:
-# delete it before Destroy, or Destroy stops half-way. It is named outside the
-# test role's scope (no <PREFIX>-test- name, no Environment tag), so only the
-# administrator running the copy can touch it.
-check(0 <= step13.find("delete-db-instance --db-instance-identifier rehearsal-source-") < step13.find("Destroy Infrastructure"),
-      "data-migration.rst: step 13 must delete the rehearsal source before running Destroy Infrastructure")
-check("--db-instance-identifier rehearsal-source-" in rehearsal_source and "Key=Environment" not in rehearsal_source
-      and "main`` only" in rehearsal_source,
-      "data-migration.rst: name the rehearsal source rehearsal-source-<date>, untagged, and set the test "
-      "Environment's deployment branches to ``main`` only during a rehearsal")
+# The rehearsal source is the stack's own migration source (migration.tf,
+# tests/migration.tftest.hcl prove it private and encrypted): restored by
+# Terraform from an encrypted copy an administrator makes, destroyed with the
+# stack. Its snapshots are not in the state: step 13 deletes them.
 check("same AWS account" in runbook
-      and all(n in rehearsal_source for n in ("copy-db-snapshot", "--kms-key-id", "--no-publicly-accessible",
-                                              "StorageEncrypted", "<PREFIX>-test-database-subnet-group")),
-      "data-migration.rst: the rehearsal restores the snapshot in the same AWS account, private and encrypted like "
-      "production (re-encrypt an unencrypted snapshot with copy-db-snapshot --kms-key-id)")
+      and all(n in rehearsal_source for n in ("copy-db-snapshot", "--kms-key-id", "$P-migration-source",
+                                              "migration_window = true", "main`` only")),
+      "data-migration.rst: the rehearsal restores an encrypted copy (copy-db-snapshot --kms-key-id) named "
+      "<prefix>-test-migration-source through migration_window, in the same AWS account, with the test "
+      "Environment's deployment branches set to ``main`` only")
+check(0 <= step13.find("delete-db-snapshot --db-snapshot-identifier $P-migration-source") < step13.find("Destroy Infrastructure"),
+      "data-migration.rst: step 13 must delete the rehearsal's snapshot copy and destroy the test stack")
+# The window's copy runs inside AWS, with a time limit per step; the
+# workstation path only as a fallback, and also through runner.py.
+step7 = runbook.split("7. **Copy and prove it", 1)[-1].split("\n8. ", 1)[0]
+check("run --timeout" in step7 and " copy" in step7 and "dbcopy.py" not in step7,
+      "data-migration.rst: step 7 runs the copy with the in-AWS runner and a time limit")
+check("scripts/migration/runner.py --run-dir" in runbook.split("Fallback: from a workstation\n", 1)[-1],
+      "data-migration.rst: the workstation fallback must go through runner.py (time limit and retries)")
 check(
     not re.search(r"Deployment branches\*\*[^.]*`staging`[^.]*production|production[^.]*Deployment branches\*\*[^.]*`staging`", readme),
     "README.md: production may deploy only from main",
