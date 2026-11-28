@@ -1,6 +1,8 @@
 # Runs offline: `terraform -chdir=bootstrap init -backend=false && terraform -chdir=bootstrap test`.
 # The apply roles GitHub Actions assumes, built from the committed bootstrap/iam/*.json
 # (the same files tests/check_workflows.py checks). A person applies this; CI never does.
+# Every run is a plan: an applied run's teardown would destroy the state bucket,
+# which prevent_destroy refuses (Terraform 1.11, CI's pin).
 
 mock_provider "aws" {
   mock_data "aws_caller_identity" {
@@ -14,7 +16,8 @@ mock_provider "aws" {
   }
   # The provider validates policy_arn even when mocked.
   mock_resource "aws_iam_policy" {
-    defaults = { arn = "arn:aws:iam::123456789012:policy/mock" }
+    override_during = plan
+    defaults        = { arn = "arn:aws:iam::123456789012:policy/mock" }
   }
 }
 
@@ -30,7 +33,7 @@ variables {
 }
 
 run "names_are_exact" {
-  command = apply
+  command = plan
 
   assert {
     condition = { for e, r in aws_iam_role.apply : e => r.name } == {
@@ -58,7 +61,7 @@ run "names_are_exact" {
 }
 
 run "each_role_has_exactly_its_four_policies" {
-  command = apply
+  command = plan
 
   assert {
     condition = { for k, a in aws_iam_role_policy_attachment.apply : k => a.role } == merge([for e in ["production", "test"] : {
@@ -79,7 +82,7 @@ run "each_role_has_exactly_its_four_policies" {
 }
 
 run "policies_are_the_committed_files_rendered" {
-  command = apply
+  command = plan
 
   assert {
     condition = alltrue([for stem, p in aws_iam_policy.this :
@@ -98,7 +101,7 @@ run "policies_are_the_committed_files_rendered" {
 }
 
 run "trust_is_the_committed_file" {
-  command = apply
+  command = plan
 
   assert {
     condition = jsondecode(aws_iam_role.apply["test"].assume_role_policy).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:sub"] == [
@@ -132,7 +135,7 @@ run "trust_is_the_committed_file" {
 }
 
 run "apply_roles_have_no_boundary_and_a_two_hour_session" {
-  command = apply
+  command = plan
 
   assert {
     condition     = alltrue([for r in aws_iam_role.apply : r.permissions_boundary == null])
@@ -146,7 +149,7 @@ run "apply_roles_have_no_boundary_and_a_two_hour_session" {
 }
 
 run "tags" {
-  command = apply
+  command = plan
 
   assert {
     condition = alltrue(concat(
