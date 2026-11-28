@@ -402,19 +402,19 @@ Steps 1 to 3 are preparation and can be done ahead of time. The window (app offl
 
     Then scale the old environment back up. **Anything participants wrote to the new database after the switch is not in the old one.** Decide before the window who makes that call and until when; after real participants have written new data, prefer fixing forward.
 
-12. **Check and close the window.** ::
+12. **Check the switch.** ::
 
        scripts/smoke.sh https://dev.bot.wwbp.org
        git tag -a migration-rehearsal-done -m "Data migration rehearsal verified" && git push origin migration-rehearsal-done
 
     *Gate:* smoke test passes on the public name; one test conversation works end to end and appears in the admin.
 
-13. **Rehearsal before production.** Production is not touched until the test-stack rehearsal completed with every gate met and the timings recorded (each step's duration is in the task's log; they set production's ``--timeout``). Save the task's log and remove the task definition and cluster (`The in-AWS runner`_, "When the copy is proven"); the restored copy is in the test stack's state and goes with it. Delete the rehearsal's snapshots by hand::
+13. **Rehearsal before production.** Production is not touched until the test-stack rehearsal completed with every gate met and the timings recorded (each step's duration is in the task's log; they set production's ``--timeout``). Save the task's log and remove the task definition and cluster (`The in-AWS runner`_, "When the copy is proven"); the restored copy is in the test stack's state and goes with it. First destroy the test stack (Destroy Infrastructure, environment ``test``): every plan reads ``$SRC`` while the window is open, so deleting it first makes the destroy fail and leaves the stack, with its real data, in place. Then delete the rehearsal's snapshots by hand::
 
        aws rds delete-db-snapshot --db-snapshot-identifier $SRC
        aws rds delete-db-snapshot --db-snapshot-identifier $SNAP
 
-    Then destroy the test stack (Destroy Infrastructure, environment ``test``), set ``migration_window = false`` in ``environments/test.tfvars`` again and set the ``test`` Environment's deployment branches back to ``main`` and ``test/*``. Keep production's own step 5 snapshot; delete only the rehearsal's.
+    Then set ``migration_window = false`` in ``environments/test.tfvars`` again and set the ``test`` Environment's deployment branches back to ``main`` and ``test/*``. Keep production's own step 5 snapshot; delete only the rehearsal's.
 
 14. **Keep the old environment** blocked (or at 0 instances) for 30 days, or one full study cycle if longer. Keep the step 5 snapshot until the study data's retention period ends. Before terminating the old environment, confirm that snapshot still exists (``dump.sql`` died with the task; after a `Fallback: from a workstation`_ run, delete it there).
 
