@@ -9,6 +9,8 @@ import subprocess
 import pytest
 from playwright.sync_api import expect
 
+pytest_plugins = ["pytester"]
+
 READ_ONLY = os.getenv("E2E_READ_ONLY") == "1"
 
 # role -> env var prefix. The local stack's seed.py creates all three.
