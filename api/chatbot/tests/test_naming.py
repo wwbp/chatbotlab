@@ -87,14 +87,20 @@ def tracked_lines():
         yield path, lineno, text
 
 
+def offends(path, text):
+    """The line with its allowed old names cut out, if an old name remains."""
+    for glob, pattern, _ in ALLOWLIST:
+        if fnmatch.fnmatch(path, glob):
+            text = re.sub(pattern, "", text, flags=re.IGNORECASE)
+    return text if OLD_NAME.search(text) else None
+
+
 def offenders():
     found = []
     for path, lineno, text in tracked_lines():
-        for glob, pattern, _ in ALLOWLIST:
-            if fnmatch.fnmatch(path, glob):
-                text = re.sub(pattern, "", text, flags=re.IGNORECASE)
-        if OLD_NAME.search(text):
-            found.append(f"{path}:{lineno}: {text.strip()[:120]}")
+        rest = offends(path, text)
+        if rest is not None:
+            found.append(f"{path}:{lineno}: {rest.strip()[:120]}")
     return found
 
 
@@ -103,3 +109,48 @@ def test_only_allowlisted_old_names_remain():
     assert not found, (
         f"{len(found)} old-name occurrences outside the allowlist:\n" + "\n".join(found)
     )
+
+
+@pytest.mark.parametrize(
+    ("path", "line"),
+    [
+        # Feature tokens only as whole tokens, not inside a longer name.
+        ("api/chatbot/models.py", "humanlike_delay_generic_chatbot = True"),
+        ("api/chatbot/models.py", "HUMANLIKEBOT_HUMANLIKE_DELAY = 1"),
+        ("api/chatbot/models.py", "class HumanlikeDelayBot:"),
+        # Live names only as the exact names, and only where they are listed.
+        ("infra/terraform/README.md", "The prefix is `humanlike-chatbot-production`."),
+        ("docs/deployment/data-migration.rst", "--application-name humanlikebot-v2"),
+        # Never on a workflow's or job's display name.
+        (".github/workflows/deploy-infrastructure.yml", "name: Deploy humanlikebot"),
+        (".github/workflows/ci.yml", '    name: "Generic Chatbot"'),
+        # Variants, and lock files.
+        ("README.md", "Run the generic-chatbot server."),
+        ("README.md", "A human like chatbot."),
+        ("web/package-lock.json", '  "name": "humanlike-chatbot-web",'),
+        # The map and the research docs are not blanket exceptions.
+        ("docs/naming.md", "Set DJANGO_SETTINGS_MODULE=generic_chatbot.settings."),
+        ("docs/humanlike-interaction/index.rst", "Run generic_chatbot.asgi."),
+    ],
+)
+def test_flags(path, line):
+    assert offends(path, line) is not None
+
+
+@pytest.mark.parametrize(
+    ("path", "line"),
+    [
+        ("web/src/components/Conversation.js", "const delay = bot.useHumanlikeDelay;"),
+        ("api/chatbot/models.py", "    humanlike_delay_config = models.JSONField("),
+        ("api/chatbot/services/bots.py", "if self.bot_config.use_humanlike_delay:"),
+        ("api/chatbot/admin.py", '"Humanlike Delay Configuration",'),
+        ("docs/deployment/data-migration.rst", "--environment-name humanlikebot-env"),
+        (
+            "infra/terraform/bootstrap/iam/boundary-test.json",
+            '"arn:aws:s3:::elasticbeanstalk-*/humanlikebot/*",',
+        ),
+        ("docs/index.rst", "   humanlike-interaction/index"),
+    ],
+)
+def test_allows(path, line):
+    assert offends(path, line) is None
