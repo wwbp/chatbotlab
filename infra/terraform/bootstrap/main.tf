@@ -61,11 +61,13 @@ variable "aws_region" {
 # the CI workflows pass it from the TF_PROJECT_PREFIX secret.
 variable "project_name" {
   type = string
-  # 37 characters at most: <project_name>-terraform-apply-production is a
-  # role name (64), and the state bucket's name is lowercase.
+  # 16 characters at most (it is chatbotlab): tests/check_workflows.py checks
+  # that every policy fits IAM's 6144 characters with a prefix this long, and
+  # the boundaries repeat it in every Deny, so a longer one would not fit.
+  # Lowercase: the state bucket's name.
   validation {
-    condition     = can(regex("^[a-z0-9][a-z0-9-]{0,36}$", var.project_name))
-    error_message = "project_name: lowercase letters, digits and -, 37 characters at most."
+    condition     = can(regex("^[a-z0-9][a-z0-9-]{0,15}$", var.project_name))
+    error_message = "project_name: lowercase letters, digits and -, 16 characters at most."
   }
 }
 

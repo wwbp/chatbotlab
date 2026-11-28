@@ -37,16 +37,12 @@
       "Effect": "Deny",
       "Action": "*",
       "Resource": [
-        "arn:aws:elasticbeanstalk:*:*:*/humanlikebot",
-        "arn:aws:elasticbeanstalk:*:*:*/humanlikebot/*",
+        "arn:aws:elasticbeanstalk:*:*:*/humanlikebot*",
         "arn:aws:rds:*:*:*:awseb-e-*",
         "arn:aws:cloudfront::*:distribution/E2Q6P4TGU4GOC",
         "arn:aws:cloudfront::*:distribution/E2XKRGQ6R0OG6W",
         "arn:aws:s3:::elasticbeanstalk-*/humanlikebot/*",
-        "arn:aws:s3:::bot.wwbp.org*",
-        "arn:aws:s3:::dev.bot.wwbp.org*",
-        "arn:aws:s3:::bot-avatar.wwbp.org*",
-        "arn:aws:s3:::dev.bot-avatar.wwbp.org*"
+        "arn:aws:s3:::*bot*.wwbp.org*"
       ]
     },
     {
@@ -81,7 +77,8 @@
         "arn:aws:elasticache:*:*:*:<PREFIX>-production-*",
         "arn:aws:elasticbeanstalk:*:*:*/<PREFIX>-production",
         "arn:aws:elasticbeanstalk:*:*:*/<PREFIX>-production/*",
-        "arn:aws:iam::*:*/<PREFIX>-production-*",
+        "arn:aws:iam::*:role/<PREFIX>-production-*",
+        "arn:aws:iam::*:instance-profile/<PREFIX>-production-*",
         "arn:aws:logs:*:*:log-group:/aws/elasticbeanstalk/<PREFIX>-production-*",
         "arn:aws:ssm:*:*:parameter/<PREFIX>-production/*",
         "arn:aws:secretsmanager:*:*:secret:<PREFIX>-production/*",
@@ -92,7 +89,8 @@
         "arn:aws:elasticache:*:*:*:<PREFIX>-staging-*",
         "arn:aws:elasticbeanstalk:*:*:*/<PREFIX>-staging",
         "arn:aws:elasticbeanstalk:*:*:*/<PREFIX>-staging/*",
-        "arn:aws:iam::*:*/<PREFIX>-staging-*",
+        "arn:aws:iam::*:role/<PREFIX>-staging-*",
+        "arn:aws:iam::*:instance-profile/<PREFIX>-staging-*",
         "arn:aws:logs:*:*:log-group:/aws/elasticbeanstalk/<PREFIX>-staging-*",
         "arn:aws:ssm:*:*:parameter/<PREFIX>-staging/*",
         "arn:aws:secretsmanager:*:*:secret:<PREFIX>-staging/*"

@@ -223,7 +223,6 @@
       "Effect": "Allow",
       "Action": [
         "autoscaling:Describe*",
-        "bedrock:Converse*",
         "bedrock:InvokeModel*",
         "cloudwatch:PutMetricData",
         "ec2:Describe*",
@@ -252,16 +251,12 @@
       "Effect": "Deny",
       "Action": "*",
       "Resource": [
-        "arn:aws:elasticbeanstalk:*:*:*/humanlikebot",
-        "arn:aws:elasticbeanstalk:*:*:*/humanlikebot/*",
+        "arn:aws:elasticbeanstalk:*:*:*/humanlikebot*",
         "arn:aws:rds:*:*:*:awseb-e-*",
         "arn:aws:cloudfront::*:distribution/E2Q6P4TGU4GOC",
         "arn:aws:cloudfront::*:distribution/E2XKRGQ6R0OG6W",
         "arn:aws:s3:::elasticbeanstalk-*/humanlikebot/*",
-        "arn:aws:s3:::bot.wwbp.org*",
-        "arn:aws:s3:::dev.bot.wwbp.org*",
-        "arn:aws:s3:::bot-avatar.wwbp.org*",
-        "arn:aws:s3:::dev.bot-avatar.wwbp.org*"
+        "arn:aws:s3:::*bot*.wwbp.org*"
       ]
     },
     {
@@ -288,7 +283,14 @@
       "Sid": "DenyOtherEnvNames",
       "Effect": "Deny",
       "Action": "*",
-      "Resource": "arn:aws:*<PREFIX>-test*"
+      "Resource": [
+        "arn:aws:s3:::<PREFIX>-test-*",
+        "arn:aws:s3:::elasticbeanstalk-*/<PREFIX>-test/*",
+        "arn:aws:elasticbeanstalk:*:*:*/<PREFIX>-test*",
+        "arn:aws:iam::*:role/<PREFIX>-test-*",
+        "arn:aws:logs:*:*:*/<PREFIX>-test-*",
+        "arn:aws:secretsmanager:*:*:*:<PREFIX>-test/*"
+      ]
     },
     {
       "Sid": "DenyOtherEnvTags",

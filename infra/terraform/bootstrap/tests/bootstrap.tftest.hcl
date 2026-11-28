@@ -185,11 +185,21 @@ run "refuses_a_policy_over_the_iam_size_limit" {
   command = plan
 
   variables {
-    # The longest prefix a role name allows (64 characters).
-    project_name = "a-37-character-prefix-the-role-allows"
+    # Production's DNS conditions repeat it: far past 6144 characters.
+    zone_name = "${join("", [for i in range(60) : "a-very-long-zone-label."])}example.org"
   }
 
   expect_failures = [aws_iam_policy.this]
+}
+
+run "refuses_a_prefix_longer_than_the_size_check_assumes" {
+  command = plan
+
+  variables {
+    project_name = "a-17-char-prefix0"
+  }
+
+  expect_failures = [var.project_name]
 }
 
 run "refuses_an_oidc_provider_without_the_sts_audience" {

@@ -829,7 +829,7 @@ STAR_ALLOWLIST = {
     "elasticbeanstalk:DescribeE*", "elasticbeanstalk:DescribeI*", "elasticbeanstalk:DescribeP*",
     "elasticbeanstalk:List*", "elasticloadbalancing:Describe*", "iam:Get*", "iam:List*", "logs:Describe*",
     "rds:Describe*", "rds:ListTagsForResource", "route53:Get*", "route53:List*", "s3:ListAllMyBuckets", "sts:GetCallerIdentity",
-    "bedrock:Converse*", "bedrock:InvokeModel*", "cloudwatch:PutMetricData",
+    "bedrock:InvokeModel*", "cloudwatch:PutMetricData",
 }
 # Statements that may only appear tag-scoped (own aws:ResourceTag or
 # aws:RequestTag): writes to CloudFront distributions, which serve the live
