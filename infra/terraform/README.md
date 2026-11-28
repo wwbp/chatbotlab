@@ -6,19 +6,17 @@ creates everything from scratch: networking, database, cache, storage, CDN, and
 application server. All environment variables are wired automatically — there is
 nothing to configure in the AWS console after apply completes.
 
-> **The repository name and the AWS resource prefix are not the same thing**
+> **The resource prefix is `chatbotlab`**
 >
-> The GitHub repository was renamed to `chatbotlab`, but the deployed AWS
-> resources were deliberately **not** renamed. `var.project_name` still holds
-> the original prefix, because it names live S3 buckets, the RDS instance, the
-> Elastic Beanstalk application and the Terraform state bucket. Changing it
-> would force Terraform to recreate every resource, **destroying the production
-> database**.
+> `var.project_name` (the `TF_PROJECT_PREFIX` secret in CI) is `chatbotlab`,
+> the project's one name. It prefixes every resource Terraform creates and is
+> the `Project` tag on all of them, so costs group under `Project=chatbotlab`
+> (see `docs/naming.md`). Throughout these docs it is written as
+> `<project-prefix>` or `<PREFIX>`.
 >
-> Only `var.github_repo` tracks the repository name. Throughout these docs the
-> prefix is written as `<project-prefix>`; the real value is supplied to the
-> workflows through the `TF_PROJECT_PREFIX` secret and lives in
-> `var.project_name`. Do not "finish" the rename by editing it.
+> No stack exists yet, so nothing is renamed by choosing it. Once one does,
+> **changing `project_name` recreates every resource of that stack, the
+> database included**: set it once and leave it.
 
 > **This Terraform does not manage the live deployment**
 >
