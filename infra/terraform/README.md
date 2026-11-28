@@ -271,11 +271,13 @@ isolated by policy:
   read-only to both; in the account's `elasticbeanstalk-<region>-<account>`
   storage bucket each role writes only its own `<PREFIX>-<env>/` keys;
 - **the shared state bucket**: one bucket, so production's existing state
-  stays where it is. The test role reads and writes only `<PREFIX>/test/`,
-  may list no other prefix, may not create, delete or reconfigure the
-  bucket (production's first apply, or an administrator, creates it), and
-  is denied `<PREFIX>/production/`, where production's state and the
-  Destroy workflow's backups live;
+  stays where it is. `bootstrap/` creates and protects it; neither role
+  may create, delete or reconfigure it. The test role reads and writes
+  only `<PREFIX>/test/`, may list no other prefix, and is denied
+  `<PREFIX>/production/`, where production's state and the Destroy
+  workflow's backups live; production reads and writes only
+  `<PREFIX>/production/` and lists only that and the old
+  `<PREFIX>/terraform.tfstate`;
 - **account-wide reads** are metadata only, from an allowlist that
   `tests/check_workflows.py` enforces: neither role (nor any role a stack
   creates) may read Elastic Beanstalk configuration settings (the
@@ -459,11 +461,14 @@ terraform -chdir=bootstrap init
 #   ... plan and apply as below, then:
 rm bootstrap/backend_override.tf
 terraform -chdir=bootstrap init -migrate-state -backend-config="bucket=$BUCKET"
+terraform -chdir=bootstrap state list   # the same resources, now read from the bucket
+rm bootstrap/terraform.tfstate bootstrap/terraform.tfstate.backup   # a stale second copy
 ```
 
 A local `bootstrap/terraform.tfstate` from an earlier run (setup.sh) moves
-the same way: `init -migrate-state -backend-config="bucket=$BUCKET"`. If the
-bucket exists but is in no bootstrap state (a production apply created it),
+the same way: `init -migrate-state -backend-config="bucket=$BUCKET"`, then
+remove the local files. If the
+bucket exists but is in no bootstrap state (an older workflow created it),
 adopt it before the first plan:
 
 ```bash
