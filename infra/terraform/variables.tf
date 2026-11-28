@@ -243,3 +243,25 @@ variable "migration_code_ref" {
   type        = string
   default     = "main"
 }
+
+variable "migration_source_snapshot" {
+  description = "With migration_window: the encrypted copy of this attempt's final snapshot of the old database, named <project>-<environment>-migration-source-YYYYMMDD-HHMM (UTC). A new name per attempt, so a retried window can never restore an earlier attempt's snapshot."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = !var.migration_window || can(regex("^${var.project_name}-${var.environment}-migration-source-[0-9]{8}-[0-9]{4}$", var.migration_source_snapshot))
+    error_message = "With migration_window, migration_source_snapshot must be <project>-<environment>-migration-source-YYYYMMDD-HHMM."
+  }
+}
+
+variable "migration_freeze_time" {
+  description = "With migration_window: when the old app was taken offline (runbook step 4), RFC 3339 in UTC, e.g. 2026-12-01T10:00:00Z. The snapshot must have been taken after it."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = !var.migration_window || can(formatdate("YYYY", var.migration_freeze_time))
+    error_message = "With migration_window, migration_freeze_time must be an RFC 3339 time (2026-12-01T10:00:00Z): when the old app went offline."
+  }
+}

@@ -5,7 +5,7 @@
 # SSM port-forward, which stalled mid-stream in a rehearsal. In the window it
 # runs here instead, with no cross-VPC networking:
 #
-#   old database ──snapshot──▶ encrypted copy <prefix>-<env>-migration-source
+#   old database ──snapshot──▶ encrypted copy migration_source_snapshot
 #                                   │ restored by this file, private, into
 #                                   ▼ this stack's database subnets
 #   migration source (MySQL 8.0) ◀──3306── runner (Fargate task) ──3306──▶ database
@@ -62,6 +62,13 @@ locals {
     printf '%s  dbcopy.py\n%s  runner.py\n' ${filesha256("${path.module}/../../scripts/migration/dbcopy.py")} ${filesha256("${path.module}/../../scripts/migration/runner.py")} | sha256sum -c - || exit 2
     exec python3 runner.py --run-dir /work/run "$@"
   EOT
+}
+
+# This attempt's snapshot, checked before it is restored.
+data "aws_db_snapshot" "migration_source" {
+  count = local.migration
+
+  db_snapshot_identifier = var.migration_source_snapshot
 }
 
 # The old database runs the default parameter group; this one is that (no
@@ -131,16 +138,17 @@ resource "aws_security_group_rule" "migration_runner_egress" {
   to_port                  = each.value.port
 }
 
-# The final snapshot, restored. The operator makes the encrypted copy under
-# this exact name in the window (runbook step 5); a restore keeps the
-# snapshot's encryption. RDS then replaces the master password with one it
+# The final snapshot, restored. The operator makes the encrypted copy in the
+# window (runbook step 5) under a name per attempt; a restore keeps the
+# snapshot's encryption (the provider sends no StorageEncrypted on a restore,
+# hence the check). RDS then replaces the master password with one it
 # keeps in Secrets Manager (the old database's own password never enters the
 # copy's use). Same engine version as the snapshot: no minor upgrade.
 resource "aws_db_instance" "migration_source" {
   count = local.migration
 
   identifier                  = "${local.name_prefix}-migration-source"
-  snapshot_identifier         = "${local.name_prefix}-migration-source"
+  snapshot_identifier         = var.migration_source_snapshot
   instance_class              = var.db_instance_class
   storage_encrypted           = true
   auto_minor_version_upgrade  = false
@@ -158,6 +166,17 @@ resource "aws_db_instance" "migration_source" {
 
   tags = {
     Name = "${local.name_prefix}-migration-source"
+  }
+
+  lifecycle {
+    precondition {
+      condition     = data.aws_db_snapshot.migration_source[0].encrypted
+      error_message = "The migration snapshot is not encrypted: restore from an encrypted copy (copy-db-snapshot --kms-key-id alias/aws/rds)."
+    }
+    precondition {
+      condition     = timecmp(data.aws_db_snapshot.migration_source[0].snapshot_create_time, var.migration_freeze_time) > 0
+      error_message = "The migration snapshot was taken before migration_freeze_time (the old app went offline): it can miss writes. Take a new snapshot for this attempt."
+    }
   }
 }
 
