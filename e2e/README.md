@@ -69,7 +69,7 @@ export E2E_SUPERUSER=e2e-admin E2E_CONFIG_EDITOR=e2e-config E2E_DATA_VIEWER=e2e-
 export E2E_MAIL_LOG_CMD="docker logs chatbotlab-e2e-backend-1"
 
 docker compose -f e2e/compose.yml up -d --build --wait    # backend, MySQL, Redis
-(cd web && npm ci && VITE_PROXY_TARGET=http://localhost:8000 npx vite --port 3000) &
+(cd web && npm ci && VITE_PROXY_TARGET=http://127.0.0.1:8000 npx vite --port 3000) &
 cd e2e && ../.venv/bin/pytest
 ```
 

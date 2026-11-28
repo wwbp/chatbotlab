@@ -203,7 +203,7 @@ jobs:
       - name: Start the web app
         run: |
           cd web && npm ci
-          VITE_PROXY_TARGET=http://localhost:8000 nohup npx vite --port 3000 --strictPort > ../vite.log 2>&1 &
+          VITE_PROXY_TARGET=http://127.0.0.1:8000 nohup npx vite --port 3000 --strictPort > ../vite.log 2>&1 &
           timeout 60 sh -c 'until curl -fs http://localhost:3000/ > /dev/null; do sleep 1; done'
 
       - name: Install Playwright
