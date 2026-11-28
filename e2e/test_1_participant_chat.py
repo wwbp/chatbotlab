@@ -18,7 +18,7 @@ from playwright.sync_api import expect
 pytestmark = pytest.mark.writes  # creates a conversation
 
 
-def test_participant_chat(page):
+def test_participant_chat(page, pytestconfig):
     bot = os.getenv("E2E_BOT_NAME", "E2E Bot")
     link = "/conversation?" + urlencode(
         {
@@ -49,13 +49,24 @@ def test_participant_chat(page):
     segments = [s["content"] for s in delays["response_segments"]]
     assert segments, reply
 
+    if pytestconfig.getoption("e2e_expect") == "local":
+        # seed.py's bot and compose.yml's MOCK_LLM_REPLY.
+        assert reply["humanlike_delay"] is True
+        assert len(segments) >= 2, segments
+
+    before = [greeting] if greeting else []
     if reply["humanlike_delay"]:
         expect(page.get_by_test_id("typing-indicator")).to_be_visible()
-    before = [greeting] if greeting else []
+        # The first chunk waits for the reading delay, then its own typing.
+        expect(bot_bubbles).to_have_count(len(before) + 1, timeout=60_000)
+        waited = time.monotonic() - answered
+        earliest = (
+            delays["min_reading_delay"]
+            + delays["response_segments"][0]["writing_delay"]
+        )
+        # 0.1 s: `answered` is taken a moment after the browser got the reply.
+        assert waited >= earliest - 0.1, (waited, earliest)
     expect(bot_bubbles).to_have_text(before + segments, timeout=60_000)
-    if reply["humanlike_delay"]:
-        # The frontend waits at least min_reading_delay after the reply.
-        assert time.monotonic() - answered >= delays["min_reading_delay"]
     expect(page.get_by_test_id("typing-indicator")).to_be_hidden()
 
     # Stored: the same link again loads the conversation from the server,
