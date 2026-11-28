@@ -155,14 +155,22 @@
     {
       "Sid": "DenyUserDataReads",
       "Effect": "Deny",
-      "Action": [
-        "ec2:DescribeInstanceAttribute",
-        "ec2:DescribeLaunchTemplateVersions"
-      ],
+      "Action": "ec2:DescribeInstanceAttribute",
       "Resource": "*",
       "Condition": {
         "StringNotEquals": {
           "aws:ResourceTag/Environment": "test"
+        }
+      }
+    },
+    {
+      "Sid": "DenyOwnLaunchTemplateDataReads",
+      "Effect": "Deny",
+      "Action": "ec2:DescribeLaunchTemplateVersions",
+      "Resource": "*",
+      "Condition": {
+        "Bool": {
+          "aws:ViaAWSService": "false"
         }
       }
     },
