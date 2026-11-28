@@ -1,0 +1,83 @@
+# The local stack the journeys run against (CI and a laptop): MySQL and Redis
+# on tmpfs, the backend in MOCK_LLM mode (no LLM calls, no cost) with emails
+# printed to its log, and the accounts and data seed.py creates. The web app
+# runs on the host with Vite (see README.md), proxying /api here.
+#
+#   docker compose -f e2e/compose.yml up -d --build --wait
+#
+# Not .devcontainer/docker-compose.yml: that one needs api/.env, keeps data in
+# volumes and pins container names, so it cannot run beside a dev stack.
+name: chatbotlab-e2e
+
+x-db: &db
+  DATABASE_NAME: chatbot_db
+  DATABASE_USER: e2e
+  DATABASE_PASSWORD: e2e-local-only
+  DATABASE_HOST: db
+  DATABASE_PORT: "3306"
+
+services:
+  db:
+    image: mysql:8.4
+    tmpfs: /var/lib/mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: e2e-local-only
+      MYSQL_DATABASE: chatbot_db
+      MYSQL_USER: e2e
+      MYSQL_PASSWORD: e2e-local-only
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 --silent"]
+      interval: 3s
+      retries: 40
+
+  redis:
+    image: redis:7-alpine
+
+  backend:
+    build:
+      context: ../api
+      target: development
+    # Set E2E_BACKEND_IMAGE to reuse an image already built from the same
+    # Pipfile.lock and start with --no-build; the code is mounted below.
+    image: ${E2E_BACKEND_IMAGE:-chatbotlab-e2e-backend}
+    volumes:
+      - ../api:/app
+      - ./seed.py:/e2e/seed.py:ro
+    ports:
+      - "8000:8000"
+    environment:
+      <<: *db
+      DEBUG: "True"
+      SECRET_KEY: e2e-local-only-not-a-secret-0123456789abcdefghijklmnop
+      REDIS_URL: redis://redis:6379
+      MOCK_LLM: "true"
+      MOCK_LLM_P50_MS: "300"
+      MOCK_MODERATION_P50_MS: "50"
+      SITE_URL: http://localhost:3000
+      EMAIL_BACKEND: django.core.mail.backends.console.EmailBackend
+      # Unused with MOCK_LLM, but the engines are built at import.
+      OPENAI_API_KEY: sk-e2e-unused
+      ANTHROPIC_API_KEY: sk-ant-e2e-unused
+      # seed.py creates these accounts with these passwords.
+      E2E_SUPERUSER: ${E2E_SUPERUSER:-e2e-admin}
+      E2E_SUPERUSER_PASSWORD: ${E2E_SUPERUSER_PASSWORD:?set E2E_SUPERUSER_PASSWORD}
+      E2E_CONFIG_EDITOR: ${E2E_CONFIG_EDITOR:-e2e-config}
+      E2E_CONFIG_EDITOR_PASSWORD: ${E2E_CONFIG_EDITOR_PASSWORD:?set E2E_CONFIG_EDITOR_PASSWORD}
+      E2E_DATA_VIEWER: ${E2E_DATA_VIEWER:-e2e-viewer}
+      E2E_DATA_VIEWER_PASSWORD: ${E2E_DATA_VIEWER_PASSWORD:?set E2E_DATA_VIEWER_PASSWORD}
+    # Not wait-for-db.sh: it runs makemigrations, which would write into the
+    # mounted source.
+    entrypoint: []
+    command: >-
+      sh -c "python manage.py migrate --noinput &&
+             python manage.py shell -c \"exec(open('/e2e/seed.py').read())\" &&
+             python manage.py runserver 0.0.0.0:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health/ready/')"]
+      interval: 3s
+      retries: 60

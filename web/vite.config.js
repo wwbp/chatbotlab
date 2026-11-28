@@ -23,7 +23,8 @@ export default defineConfig({
     host: '0.0.0.0',
     port: 3000,
     proxy: {
-      '/api': 'http://backend:8000',
+      // VITE_PROXY_TARGET: the e2e stack runs Vite on the host (e2e/README.md).
+      '/api': process.env.VITE_PROXY_TARGET || 'http://backend:8000',
     },
   },
   test: {
