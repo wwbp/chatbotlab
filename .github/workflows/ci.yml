@@ -211,13 +211,10 @@ jobs:
           pip install -r e2e/requirements.txt
           playwright install --with-deps chromium
 
-      # Here every account and the email log exist, so a skip is a fault.
+      # --e2e-expect=local: every account and the email log exist here, so
+      # any skip fails the run.
       - name: Run the journeys
-        shell: bash
-        run: |
-          cd e2e
-          pytest | tee "$RUNNER_TEMP/e2e.log"
-          if grep -q '^SKIPPED' "$RUNNER_TEMP/e2e.log"; then echo "::error::A journey skipped"; exit 1; fi
+        run: cd e2e && pytest --e2e-expect=local
 
       - name: Server logs
         if: failure()
