@@ -32,6 +32,7 @@ FRONTEND_URL                   unset: CORS_ALLOWED_ORIGINS and CSRF_TRUSTED_ORIG
 GUNICORN_WORKERS
 MOCK_LLM
 MOCK_LLM_P50_MS                unset: read only when MOCK_LLM is true, never in production
+MOCK_LLM_REPLY                 unset: as MOCK_LLM_P50_MS
 MOCK_MODERATION_P50_MS         unset: as MOCK_LLM_P50_MS
 MODERATION_VALUES_FOR_BLOCKED  unset: the thresholds in settings.py are the reviewed ones
 OPENAI_API_KEY                 unset: a secret; read from Secrets Manager (APP_SECRET_ID), never an EB setting
