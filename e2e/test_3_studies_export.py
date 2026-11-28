@@ -80,6 +80,16 @@ def test_studies_page_and_filters(staff_page):
     if EXPECTED:
         assert filtered == EXPECTED["filtered_by_condition"][condition]["row"]
 
+    # A date range around all of the study's conversations keeps the row.
+    cells = study_row(page).locator("td")
+    first, last = cells.nth(3).inner_text(), cells.nth(4).inner_text()
+    page.goto("/api/admin/studies/")
+    page.get_by_label("Started from").fill(first)
+    page.get_by_label("Started to").fill(last)
+    page.get_by_role("button", name="Filter").click()
+    assert study_row(page).count() == 1, f"{STUDY!r} gone for {first}..{last}"
+    assert read_row(page) == row
+
     # A date range before any data: the study drops out.
     page.goto("/api/admin/studies/")
     page.get_by_label("Started to").fill("2000-01-01")
