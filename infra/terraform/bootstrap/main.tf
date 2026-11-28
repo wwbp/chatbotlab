@@ -208,9 +208,11 @@ locals {
 
   # iam/<stem>.json becomes the policy <project_name>-terraform-<stem>.
   attachments = { for p in setproduct(local.envs, local.parts) : "apply-${p[0]}-${p[1]}" => p[0] }
-  policy_env  = merge(local.attachments, { for e in local.envs : "boundary-${e}" => e })
+  # stem => its tag set (an environment, or the policy check's).
+  policy_env = merge(local.attachments, { for e in local.envs : "boundary-${e}" => e },
+  { "policy-check-permissions" = "policy-check" })
 
-  docs = { for stem in concat(keys(local.policy_env), [for e in local.envs : "apply-${e}-trust"]) :
+  docs = { for stem in concat(keys(local.policy_env), [for e in local.envs : "apply-${e}-trust"], ["policy-check-trust"]) :
     stem => replace(replace(replace(replace(replace(replace(file("${path.module}/iam/${stem}.json"),
       "<ACCOUNT_ID>", var.account_id),
       "<PREFIX>", var.project_name),
@@ -223,7 +225,8 @@ locals {
   # this errs high, never low.
   size = { for stem, doc in local.docs : stem => length(jsonencode(jsondecode(doc))) }
 
-  tags = { for e in local.envs : e => { Project = var.project_name, Environment = e, ManagedBy = "bootstrap" } }
+  tags = merge({ for e in local.envs : e => { Project = var.project_name, Environment = e, ManagedBy = "bootstrap" } },
+  { policy-check = { Project = var.project_name, Purpose = "iam-policy-check", ManagedBy = "bootstrap" } })
 }
 
 resource "aws_iam_policy" "this" {
@@ -270,6 +273,36 @@ resource "aws_iam_role_policy_attachment" "apply" {
   for_each   = local.attachments
   role       = aws_iam_role.apply[each.value].name
   policy_arn = aws_iam_policy.this[each.key].arn
+}
+
+# --- The IAM policy check (ci.yml) --------------------------------------------
+
+# Assumed by ci.yml's "IAM policy check" job on this repository's pull
+# requests and its staging and main branches (iam/policy-check-trust.json).
+# Its one permission, access-analyzer:ValidatePolicy, sends policy text to
+# IAM Access Analyzer and reads nothing in the account
+# (iam/policy-check-permissions.json).
+resource "aws_iam_role" "policy_check" {
+  name                 = "${var.project_name}-iam-policy-check"
+  assume_role_policy   = local.docs["policy-check-trust"]
+  max_session_duration = 3600
+  tags                 = local.tags["policy-check"]
+
+  lifecycle {
+    precondition {
+      condition     = jsondecode(local.docs["policy-check-trust"]).Statement[0].Principal.Federated == data.aws_iam_openid_connect_provider.github.arn
+      error_message = "iam/policy-check-trust.json must trust the account's GitHub OIDC provider."
+    }
+  }
+}
+
+resource "aws_iam_role_policy_attachment" "policy_check" {
+  role       = aws_iam_role.policy_check.name
+  policy_arn = aws_iam_policy.this["policy-check-permissions"].arn
+}
+
+output "policy_check_role_arn" {
+  value = aws_iam_role.policy_check.arn
 }
 
 output "apply_role_arns" {

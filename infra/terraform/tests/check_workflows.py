@@ -1175,6 +1175,11 @@ check(_pts.get("Effect") == "Allow" and _pts.get("Action") == "sts:AssumeRoleWit
 check(_pts.get("Condition") == {"StringEquals": {f"{OIDC}:aud": "sts.amazonaws.com",
                                                  f"{OIDC}:sub": sorted(POLICY_CHECK_SUBJECTS)}},
       f"policy-check-trust.json: needs exactly StringEquals aud = sts.amazonaws.com and sub = {sorted(POLICY_CHECK_SUBJECTS)}")
+# No apply role (nor a role the stack creates) can change it or its policy.
+for name, policy in policies.items():
+    for action in ("iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:UpdateAssumeRolePolicy", "iam:DeleteRole", "iam:TagRole"):
+        check(not allows(policy, action, "arn:aws:iam::<ACCOUNT_ID>:role/<PREFIX>-iam-policy-check"),
+              f"{name}: allows {action} on the policy check's role")
 
 # IAM size limits (characters without whitespace), with the placeholders
 # replaced by long real values: a policy that fits only with short ones fails

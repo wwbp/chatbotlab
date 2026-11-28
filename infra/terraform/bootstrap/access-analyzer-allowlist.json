@@ -75,5 +75,19 @@
     "issueCode": "ALLOW_WITH_UNSUPPORTED_TAG_CONDITION_KEY_FOR_SERVICE",
     "details": "Using the effect Allow with the condition key aws:ResourceTag/Project and actions for services with the following prefixes does not affect the policy: autoscaling, cloudformation, ec2, elasticloadbalancing. The actions for the listed service are not allowed by this statement. We recommend that you move these actions to a different statement without this condition key.",
     "reason": "The boundary's ManageOwnByTag wildcards also match actions that take no taggable resource, which this tag-scoped Allow therefore never grants; the roles the stack creates (EB instance and service roles) need none of them (no launch configuration, account-level settings, IPAM, enclave or trunk interfaces, CloudFormation generated templates, type registry or exports, WAF on the load balancer). They stay outside the boundary, as intended."
+  },
+  {
+    "file": "policy-check-trust",
+    "findingType": "SUGGESTION",
+    "issueCode": "CONFIRM_AUDIENCE_CLAIM_TYPE",
+    "details": "The \"token.actions.githubusercontent.com:aud\" (audience) claim key identifies the recipients that the JSON web token is intended for. Because this claim is single-valued, do not use a qualifier.",
+    "reason": "Confirmed: aud is matched with StringEquals (no ForAnyValue/ForAllValues qualifier) to the single value sts.amazonaws.com; tests/check_workflows.py requires exactly that."
+  },
+  {
+    "file": "policy-check-trust",
+    "findingType": "WARNING",
+    "issueCode": "SPECIFIC_GITHUB_REPO_AND_BRANCH_RECOMMENDED",
+    "details": "Using a wildcard (*) in token.actions.githubusercontent.com:sub can allow requests from more sources than you intended. Specify the value of token.actions.githubusercontent.com:sub with the repository and branch name. If the subject claim does not include the branch, specify it in a token.actions.githubusercontent.com:ref condition key.",
+    "reason": "By design: the pull_request subject names no branch, so any pull request from a branch of wwbp/chatbotlab may assume it (fork pull requests get no OIDC token). Its only permission is access-analyzer:ValidatePolicy, which reads nothing in the account; check_workflows.py holds both files to exactly that."
   }
 ]
