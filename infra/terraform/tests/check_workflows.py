@@ -1151,9 +1151,30 @@ for env_name in ENVIRONMENTS:
 check(
     not (set(p.stem for p in IAM.glob("*.json"))
          - {f"{r}-{k}" for r in ROLES for k in ("trust", *ROLE_PARTS[r.split("-")[0]])}
-         - {f"boundary-{e}" for e in ENVIRONMENTS}) if IAM.exists() else True,
+         - {f"boundary-{e}" for e in ENVIRONMENTS}
+         - {"policy-check-trust", "policy-check-permissions"}) if IAM.exists() else True,
     "bootstrap/iam/: holds a policy file this check does not know about",
 )
+
+# The "IAM policy check" job's role (<PREFIX>-iam-policy-check): the one AWS
+# access a pull request gets. It may only call Access Analyzer's
+# validate-policy, which sends policy text and reads nothing in the account
+# (the action takes no resource, hence "*"), and only from this repository's
+# pull requests and its staging and main branches.
+POLICY_CHECK_SUBJECTS = {f"{repo}:{what}" for repo in REPO_SUBJECTS
+                         for what in ("pull_request", "ref:refs/heads/staging", "ref:refs/heads/main")}
+_pc = load_policy("policy-check-permissions")
+check(_pc["Statement"] == [{"Effect": "Allow", "Action": "access-analyzer:ValidatePolicy", "Resource": "*"}],
+      "policy-check-permissions.json: exactly one statement, Allow access-analyzer:ValidatePolicy on *")
+_pt = load_policy("policy-check-trust")
+check(len(_pt["Statement"]) == 1, "policy-check-trust.json: needs exactly one statement")
+_pts = (_pt["Statement"] or [{}])[0]
+check(_pts.get("Effect") == "Allow" and _pts.get("Action") == "sts:AssumeRoleWithWebIdentity"
+      and _pts.get("Principal") == {"Federated": OIDC_ARN},
+      "policy-check-trust.json: must allow only sts:AssumeRoleWithWebIdentity from the GitHub OIDC provider")
+check(_pts.get("Condition") == {"StringEquals": {f"{OIDC}:aud": "sts.amazonaws.com",
+                                                 f"{OIDC}:sub": sorted(POLICY_CHECK_SUBJECTS)}},
+      f"policy-check-trust.json: needs exactly StringEquals aud = sts.amazonaws.com and sub = {sorted(POLICY_CHECK_SUBJECTS)}")
 
 # IAM size limits (characters without whitespace), with the placeholders
 # replaced by long real values: a policy that fits only with short ones fails

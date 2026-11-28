@@ -55,8 +55,38 @@ run "names_are_exact" {
       "chatbotlab-terraform-apply-test-abac",
       "chatbotlab-terraform-apply-test-guardrails",
       "chatbotlab-terraform-apply-test-secrets",
+      "chatbotlab-terraform-policy-check-permissions",
     ])
-    error_message = "exactly the two boundaries and the eight apply policies, by these names"
+    error_message = "exactly the two boundaries, the eight apply policies and the policy check's, by these names"
+  }
+
+  assert {
+    condition     = aws_iam_role.policy_check.name == "chatbotlab-iam-policy-check"
+    error_message = "ci.yml's IAM policy check builds the role ARN from <prefix>-iam-policy-check"
+  }
+}
+
+run "policy_check_role_only_validates_policies" {
+  command = plan
+
+  assert {
+    condition     = jsondecode(aws_iam_role.policy_check.assume_role_policy) == jsondecode(replace(file("iam/policy-check-trust.json"), "<ACCOUNT_ID>", "123456789012"))
+    error_message = "trust content comes from bootstrap/iam/policy-check-trust.json"
+  }
+
+  assert {
+    condition     = aws_iam_role_policy_attachment.policy_check.role == "chatbotlab-iam-policy-check" && aws_iam_role_policy_attachment.policy_check.policy_arn == aws_iam_policy.this["policy-check-permissions"].arn
+    error_message = "the role carries exactly its one policy"
+  }
+
+  assert {
+    condition     = jsondecode(aws_iam_policy.this["policy-check-permissions"].policy).Statement == [{ Effect = "Allow", Action = "access-analyzer:ValidatePolicy", Resource = "*" }]
+    error_message = "its only permission is access-analyzer:ValidatePolicy"
+  }
+
+  assert {
+    condition     = aws_iam_role.policy_check.max_session_duration == 3600 && tomap(aws_iam_role.policy_check.tags) == tomap({ Project = "chatbotlab", Purpose = "iam-policy-check", ManagedBy = "bootstrap" })
+    error_message = "one-hour sessions; tagged Project, Purpose and ManagedBy=bootstrap"
   }
 }
 
@@ -154,7 +184,8 @@ run "tags" {
   assert {
     condition = alltrue(concat(
       [for e, r in aws_iam_role.apply : tomap(r.tags) == tomap({ Project = "chatbotlab", Environment = e, ManagedBy = "bootstrap" })],
-      [for stem, p in aws_iam_policy.this : tomap(p.tags) == tomap({ Project = "chatbotlab", Environment = strcontains(stem, "test") ? "test" : "production", ManagedBy = "bootstrap" })],
+      [for stem, p in aws_iam_policy.this : tomap(p.tags) == tomap({ Project = "chatbotlab", Environment = strcontains(stem, "test") ? "test" : "production", ManagedBy = "bootstrap" }) if stem != "policy-check-permissions"],
+      [tomap(aws_iam_policy.this["policy-check-permissions"].tags) == tomap({ Project = "chatbotlab", Purpose = "iam-policy-check", ManagedBy = "bootstrap" })],
     ))
     error_message = "roles and policies carry Project, Environment and ManagedBy=bootstrap"
   }
@@ -168,7 +199,7 @@ run "refuses_another_account" {
   }
 
   # The trust policies then name the other account's OIDC provider, so they fail too.
-  expect_failures = [data.aws_caller_identity.current, aws_iam_role.apply]
+  expect_failures = [data.aws_caller_identity.current, aws_iam_role.apply, aws_iam_role.policy_check]
 }
 
 run "refuses_a_leftover_placeholder" {
