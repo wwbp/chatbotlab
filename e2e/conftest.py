@@ -21,16 +21,18 @@ ROLES = {
 
 def pytest_configure(config):
     config.addinivalue_line(
-        "markers", "writes: changes data or sends email; skipped with E2E_READ_ONLY=1"
+        "markers",
+        "not_read_only: writes, sends email or downloads participant data; "
+        "skipped with E2E_READ_ONLY=1",
     )
 
 
 def pytest_collection_modifyitems(config, items):
     if not READ_ONLY:
         return
-    skip = pytest.mark.skip(reason="E2E_READ_ONLY=1: this step writes")
+    skip = pytest.mark.skip(reason="E2E_READ_ONLY=1")
     for item in items:
-        if "writes" in item.keywords:
+        if "not_read_only" in item.keywords:
             item.add_marker(skip)
 
 

@@ -14,7 +14,7 @@ from urllib.parse import urlencode
 import pytest
 from playwright.sync_api import expect
 
-pytestmark = pytest.mark.writes  # creates a conversation
+pytestmark = pytest.mark.not_read_only  # creates a conversation
 
 
 def test_participant_chat(page):
