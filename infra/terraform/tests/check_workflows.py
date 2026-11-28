@@ -1835,6 +1835,18 @@ if VALIDATE.exists():
         ("an ERROR", f"echo '{_finding('ERROR', 'INVALID_ACTION')}'", False),
         ("a SECURITY_WARNING", f"echo '{_finding('SECURITY_WARNING', 'DENY_WITH_UNSUPPORTED_TAG_CONDITION_KEY_FOR_SERVICE')}'", False),
         ("a SUGGESTION not in the allowlist", f"echo '{_finding('SUGGESTION', 'SOMETHING_NEW')}'", False),
+        # jq failing inside the loop's input once passed as "0 finding(s)".
+        ("a finding without a location path",
+         "echo '{\"findings\": [{\"findingType\": \"ERROR\", \"issueCode\": \"X\", \"findingDetails\": \"x\", "
+         "\"locations\": [{}]}]}'", False),
+        # Allowlisted file, type and code, only on apply-production-trust:
+        # passes with the allowlisted details, fails with any other.
+        *((label, 'case "$*" in *AssumeRoleWithWebIdentity*environment:production*) echo \'' + json.dumps({"findings": [{
+            "findingType": "SUGGESTION", "issueCode": "CONFIRM_AUDIENCE_CLAIM_TYPE", "findingDetails": details,
+            "locations": []}]}) + "\';; *) echo '{\"findings\": []}';; esac", ok)
+          for label, details, ok in (
+              ("an allowlisted finding (control)", next((e["details"] for e in _allowed if e["file"] == "apply-production-trust"), "?"), True),
+              ("an allowlisted file/type/code with other details", "something else", False))),
     ):
         check((run_validate(fake) == 0) == ok, f"bootstrap/validate.sh: must {'pass' if ok else 'fail'} when {label}")
 
