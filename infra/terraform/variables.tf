@@ -221,3 +221,47 @@ variable "cutover_dns" {
     error_message = "cutover_dns needs domain_name: it moves that name to this stack."
   }
 }
+
+# -----------------------------------------------------------------------
+# Data migration window (migration.tf; docs/deployment/data-migration.rst)
+# -----------------------------------------------------------------------
+
+variable "migration_window" {
+  description = "Only during the cutover: restore the snapshot <prefix>-<environment>-migration-source into this stack's private subnets and define the one-off task that copies it into the database. Off, nothing of it exists."
+  type        = bool
+  default     = false
+}
+
+variable "migration_source_database" {
+  description = "The database name inside the restored snapshot (the old environment's EB-managed RDS uses ebdb)."
+  type        = string
+  default     = "ebdb"
+}
+
+variable "migration_code_ref" {
+  description = "The git ref the migration task downloads scripts/migration/ from. The task refuses scripts that differ from the checkout this stack was applied from, so this only has to name a ref holding the same files."
+  type        = string
+  default     = "main"
+}
+
+variable "migration_source_snapshot" {
+  description = "With migration_window: the encrypted copy of this attempt's final snapshot of the old database, named <project>-<environment>-migration-source-YYYYMMDD-HHMM (UTC). A new name per attempt, so a retried window can never restore an earlier attempt's snapshot."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = !var.migration_window || can(regex("^${var.project_name}-${var.environment}-migration-source-[0-9]{8}-[0-9]{4}$", var.migration_source_snapshot))
+    error_message = "With migration_window, migration_source_snapshot must be <project>-<environment>-migration-source-YYYYMMDD-HHMM."
+  }
+}
+
+variable "migration_freeze_time" {
+  description = "With migration_window: when the old app was taken offline (runbook step 4), RFC 3339 in UTC, e.g. 2026-12-01T10:00:00Z. The snapshot must have been taken after it."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = !var.migration_window || can(formatdate("YYYY", var.migration_freeze_time))
+    error_message = "With migration_window, migration_freeze_time must be an RFC 3339 time (2026-12-01T10:00:00Z): when the old app went offline."
+  }
+}
