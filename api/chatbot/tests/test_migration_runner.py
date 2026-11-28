@@ -62,6 +62,7 @@ def runner(tmp_path, monkeypatch):
         calls = calls_file.read_text().split() if calls_file.exists() else []
         return code, calls
 
+    run.module = module
     return run
 
 
@@ -88,13 +89,17 @@ def test_refusal_is_not_retried(runner):
 
 
 def test_timeout_is_retried(runner):
-    code, calls = runner({"dump": ["hang", 0]}, "--timeout", "1", "--retries", "1", "copy")
+    code, calls = runner(
+        {"dump": ["hang", 0]}, "--timeout", "1", "--retries", "1", "copy"
+    )
     assert code == 0
     assert calls == ["preflight", "snapshot-check", "dump", "dump", "restore", "verify"]
 
 
 def test_restore_retry_resets_the_target_first(runner):
-    code, calls = runner({"restore": ["hang", 0]}, "--timeout", "1", "--retries", "1", "copy")
+    code, calls = runner(
+        {"restore": ["hang", 0]}, "--timeout", "1", "--retries", "1", "copy"
+    )
     assert code == 0
     assert calls[3:] == ["restore", "reset-target", "restore", "verify"]
 
@@ -109,7 +114,8 @@ def test_restore_is_not_retried_when_reset_fails(runner):
 def test_timeout_after_last_retry_fails_loudly(runner, capfd):
     code, calls = runner({"dump": ["hang"]}, "--timeout", "1", "--retries", "2", "copy")
     assert code == 124
-    assert calls.count("dump") == 3 and "restore" not in calls
+    assert calls.count("dump") == 3
+    assert "restore" not in calls
     assert "RUNNER FAILED" in capfd.readouterr().err
 
 
@@ -135,6 +141,7 @@ def test_no_secret_is_ever_printed(runner, capfd):
 
 
 def test_sql_without_connection_settings_refuses(runner, monkeypatch, capfd):
+    monkeypatch.setattr(runner.module, "DBCOPY", SCRIPT.with_name("dbcopy.py"))
     monkeypatch.delenv("MIG_TARGET_HOST")
     code, _ = runner({}, "sql", "target", "SELECT 1")
     assert code == 2
