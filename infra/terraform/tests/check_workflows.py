@@ -1154,10 +1154,20 @@ check(
 
 # IAM size limits (characters without whitespace), with the placeholders
 # replaced by long real values: a policy that fits only with short ones fails
-# at setup time.
+# at setup time. The prefix is as long as bootstrap/main.tf lets it be: 16
+# characters. The prefix is chatbotlab (10, docs/naming.md); 16 leaves room
+# for a rename without spending the boundaries' 6144 characters on a
+# hypothetical 37-character one (every Deny there repeats it).
+PREFIX_MAX = 16
+bootstrap_tf = (TERRAFORM / "bootstrap" / "main.tf").read_text()
+prefix_rule = re.search(r'regex\("\^\[a-z0-9\]\[a-z0-9-\]\{0,(\d+)\}\$", var\.project_name\)', bootstrap_tf)
+check(prefix_rule and int(prefix_rule.group(1)) + 1 == PREFIX_MAX,
+      f"bootstrap/main.tf: project_name must be validated to at most {PREFIX_MAX} characters, the length the size check assumes")
+
+
 def iam_size(path):
     text = json.dumps(json.loads(path.read_text()), separators=(",", ":"))
-    return len(text.replace("<PREFIX>", "x" * 24).replace("<SES_FROM_DOMAIN>", "x" * 30).replace("<SITE_DOMAIN>", "x" * 30)
+    return len(text.replace("<PREFIX>", "x" * PREFIX_MAX).replace("<SES_FROM_DOMAIN>", "x" * 30).replace("<SITE_DOMAIN>", "x" * 30)
             .replace("<ZONE_NAME>", "x" * 30).replace("<ZONE_ID>", "x" * 32))
 
 
@@ -1165,7 +1175,50 @@ for path in sorted(IAM.glob("*.json")) if IAM.exists() else []:
     # Trust policy: 2048. Everything else is a customer managed policy: 6144.
     limit = 2048 if path.stem.endswith("-trust") else 6144
     check(iam_size(path) <= limit,
-          f"bootstrap/iam/{path.name}: {iam_size(path)} characters with a 24-character prefix; the IAM limit is {limit}")
+          f"bootstrap/iam/{path.name}: {iam_size(path)} characters with a {PREFIX_MAX}-character prefix; the IAM limit is {limit}")
+
+# ARNs IAM accepts. CreatePolicy refused two shapes in bootstrap's first apply
+# (MalformedPolicyDocument) that every check above let through: a wildcard
+# in the service ("arn:aws:*<PREFIX>-test*": "Resource vendor must be fully
+# qualified and cannot contain regexes") and an IAM ARN without a resource
+# type ("arn:aws:iam::*:*/<PREFIX>-test-*"). The types are the error's list.
+IAM_RESOURCE_TYPES = ("user/", "federated-user/", "role/", "group/", "instance-profile/", "mfa/",
+                      "server-certificate/", "policy/", "sms-mfa/", "saml-provider/", "oidc-provider/",
+                      "report/", "access-report/", "role-template/")
+
+
+def arn_problem(arn):
+    """Why IAM would refuse `arn` in a Resource, or None."""
+    if arn == "*":
+        return None
+    parts = arn.split(":", 5)
+    if len(parts) >= 3 and (not parts[2] or re.search(r"[*?]", parts[1] + parts[2])):
+        return f"'{arn}': partition and service must be spelled out, without a wildcard"
+    if len(parts) < 6 or parts[0] != "arn":
+        return f"'{arn}' is not arn:partition:service:region:account:resource"
+    if parts[2] == "iam" and parts[5] not in ("*", "root") and not parts[5].startswith(IAM_RESOURCE_TYPES):
+        return f"'{arn}': an IAM resource is '*', root or starts with a type ({', '.join(IAM_RESOURCE_TYPES)})"
+    return None
+
+
+for label, arn, ok in (
+    ("service wildcard", "arn:aws:*<PREFIX>-test*", False),
+    ("partial service wildcard", "arn:aws:s*:::<PREFIX>-test-*", False),
+    ("IAM without a resource type", "arn:aws:iam::*:*/<PREFIX>-test-*", False),
+    ("too few fields", "arn:aws:s3:<PREFIX>-test-*", False),
+    ("IAM role", "arn:aws:iam::*:role/<PREFIX>-test-*", True),
+    ("S3 bucket", "arn:aws:s3:::<PREFIX>-test-*", True),
+    ("resource-type wildcard elsewhere", "arn:aws:rds:*:*:*:<PREFIX>-test-*", True),
+):
+    check((arn_problem(arn) is None) == ok, f"arn_problem: fixture '{label}' should be {'accepted' if ok else 'refused'}")
+
+for path in sorted(IAM.glob("*.json")) if IAM.exists() else []:
+    for i, st in enumerate(as_list(json.loads(path.read_text())["Statement"])):
+        arns = [r for key in ("Resource", "NotResource") for r in as_list(st.get(key, []))]
+        arns += as_list(st.get("Principal", {}).get("Federated", [])) if isinstance(st.get("Principal"), dict) else []
+        for arn in arns:
+            problem = arn_problem(arn)
+            check(problem is None, f"bootstrap/iam/{path.name}: Statement {i} ({st.get('Sid', 'no Sid')}): {problem}")
 
 live_statements = {}
 for name, policy in policies.items():
