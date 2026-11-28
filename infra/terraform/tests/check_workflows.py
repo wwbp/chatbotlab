@@ -1494,6 +1494,42 @@ check(
     "README.md: must say to attach the boundary to existing stack roles before granting the apply policy",
 )
 
+# --- Bootstrap: a person applies the apply roles (bootstrap/main.tf) ---------
+# It renders them from bootstrap/iam/. No workflow may plan or apply it: an
+# apply role that could change its own IAM could widen itself.
+check('data "aws_iam_openid_connect_provider" "github"' in bootstrap_tf
+      and 'resource "aws_iam_openid_connect_provider"' not in bootstrap_tf,
+      "bootstrap/main.tf: the GitHub OIDC provider is shared with other projects: a data source, never a resource")
+for name, text in all_workflows.items():
+    check(not re.search(r"(-chdir=|cd )\S*bootstrap\b[^\n]*\b(plan|apply|import)\b", text),
+          f"{name}: must not plan or apply bootstrap/ (a person does, with administrator credentials)")
+check("terraform -chdir=bootstrap test" in all_workflows["ci.yml"],
+      "ci.yml: the Terraform test job must run bootstrap's offline tests (terraform -chdir=bootstrap test)")
+# Its state sits in the shared state bucket, outside every key an apply role
+# (or a role the stack creates, under the boundary) may read or write.
+_bootstrap_key = re.search(r'backend "s3" \{[^}]*key\s*=\s*"([^"]+)"[^}]*use_lockfile\s*=\s*true', bootstrap_tf)
+check(_bootstrap_key, "bootstrap/main.tf: needs an s3 backend with a fixed key and use_lockfile = true")
+for name, policy in policies.items():
+    for obj in ([_bootstrap_key.group(1), _bootstrap_key.group(1) + ".tflock"] if _bootstrap_key else []):
+        for action in ("s3:GetObject", "s3:PutObject", "s3:DeleteObject"):
+            check(not allows(policy, action, f"{STATE_BUCKET}/{obj}"),
+                  f"{name}: allows {action} on the bootstrap state {obj}")
+# Credentials must outlast a first production apply, and may not ask for more
+# than the role's max_session_duration (the assume call would fail).
+_max_session = re.search(r"max_session_duration\s*=\s*(\d+)", bootstrap_tf)
+for name, text in infra_workflows.items():
+    _duration = re.search(r"role-duration-seconds:\s*(\d+)", block(text, r"- name: Configure AWS credentials"))
+    check(_max_session and _duration and 3600 < int(_duration.group(1)) <= int(_max_session.group(1)),
+          f"{name}: Configure AWS credentials needs role-duration-seconds above 3600 and at most the apply "
+          "roles' max_session_duration in bootstrap/main.tf")
+# The owner's setup applies bootstrap with Terraform; no hand-rendered policies.
+_setup = _readme.split("### One-time setup (the owner)", 1)[-1].split("\n### ", 1)[0]
+check("s/<ACCOUNT_ID>/" not in _readme and "create-policy" not in _readme and "attach-role-policy" not in _readme,
+      "README.md: the apply roles come from bootstrap/ with Terraform, not sed and the AWS CLI")
+for needle in ("bootstrap.tfvars", "terraform -chdir=bootstrap init -backend-config=", "terraform -chdir=bootstrap plan",
+               "terraform -chdir=bootstrap apply", "terraform -chdir=bootstrap import", "-migrate-state"):
+    check(needle in _setup, f"README.md: the one-time setup must show `{needle}`")
+
 
 # --- Edge: DNS records in the shared Route 53 zone, and the web ACL ------------
 # The zone (wwbp.org) holds the live deployment's records, SES's DKIM, MAIL
