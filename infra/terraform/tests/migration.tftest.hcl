@@ -23,8 +23,9 @@ mock_provider "aws" {
   # Taken after the freeze (below), encrypted.
   mock_data "aws_db_snapshot" {
     defaults = {
-      snapshot_create_time = "2026-12-01T10:05:00Z"
-      encrypted            = true
+      snapshot_create_time          = "2026-12-01T10:15:00Z"
+      original_snapshot_create_time = "2026-12-01T10:05:00Z"
+      encrypted                     = true
     }
   }
 }
@@ -471,7 +472,7 @@ run "window_refuses_a_snapshot_older_than_the_freeze" {
 
   override_data {
     target = data.aws_db_snapshot.migration_source
-    values = { snapshot_create_time = "2026-12-01T09:59:00Z", encrypted = true }
+    values = { snapshot_create_time = "2026-12-01T09:59:00Z", original_snapshot_create_time = "2026-12-01T09:59:00Z", encrypted = true }
   }
 
   expect_failures = [aws_db_instance.migration_source]
@@ -488,7 +489,7 @@ run "window_refuses_an_unencrypted_snapshot" {
 
   override_data {
     target = data.aws_db_snapshot.migration_source
-    values = { snapshot_create_time = "2026-12-01T10:05:00Z", encrypted = false }
+    values = { snapshot_create_time = "2026-12-01T10:15:00Z", original_snapshot_create_time = "2026-12-01T10:05:00Z", encrypted = false }
   }
 
   expect_failures = [aws_db_instance.migration_source]
@@ -513,4 +514,21 @@ run "task_stops_on_a_failed_integrity_check" {
     ])
     error_message = "The task script must start with set -eu and exit non-zero when the scripts' SHA-256 does not match."
   }
+}
+
+# copy-db-snapshot gives the copy its own create time: an old snapshot copied
+# after the freeze looks fresh unless the original's time is checked.
+run "window_refuses_a_fresh_copy_of_an_old_snapshot" {
+  command = plan
+
+  variables {
+    migration_window = true
+  }
+
+  override_data {
+    target = data.aws_db_snapshot.migration_source
+    values = { snapshot_create_time = "2026-12-01T10:15:00Z", original_snapshot_create_time = "2026-11-25T08:00:00Z", encrypted = true }
+  }
+
+  expect_failures = [aws_db_instance.migration_source]
 }
