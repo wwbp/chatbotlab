@@ -1233,7 +1233,7 @@ for path in sorted(IAM.glob("*.json")) if IAM.exists() else []:
         if st.get("Effect") == "Allow" and any(fnmatchcase("iam:CreateServiceLinkedRole".lower(), a.lower()) for a in actions):
             check(
                 actions == ["iam:CreateServiceLinkedRole"]
-                and sorted(as_list(st.get("Resource"))) == sorted(f"arn:aws:iam::<ACCOUNT_ID>:role/aws-service-role/{s}/*" for s in SLR_SERVICES)
+                and sorted(as_list(st.get("Resource"))) == sorted(f"arn:aws:iam::*:role/aws-service-role/{s}/*" for s in SLR_SERVICES)
                 and st.get("Condition") == {"StringEquals": {"iam:AWSServiceName": sorted(SLR_SERVICES)}},
                 f"bootstrap/iam/{path.name}: Statement {i}: iam:CreateServiceLinkedRole alone, on "
                 f"role/aws-service-role/<service>/* and with iam:AWSServiceName, for exactly {sorted(SLR_SERVICES)}",

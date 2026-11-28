@@ -9,7 +9,6 @@
         "autoscaling:CreateAutoScalingGroup",
         "cloudformation:CreateStack",
         "cloudfront:CreateDistribution",
-        "cloudfront:CreateDistributionWithTags",
         "ec2:AllocateAddress",
         "ec2:CreateInternetGateway",
         "ec2:CreateLaunchTemplate",

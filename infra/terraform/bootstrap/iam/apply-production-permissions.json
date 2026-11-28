@@ -191,7 +191,7 @@
       "Resource": "arn:aws:iam::<ACCOUNT_ID>:role/<PREFIX>-production-*"
     },
     {
-      "Sid": "AttachOnlyElasticBeanstalkManagedPolicies",
+      "Sid": "AttachEbManagedPolicies",
       "Effect": "Allow",
       "Action": [
         "iam:AttachRolePolicy",
@@ -226,7 +226,7 @@
       "Resource": "arn:aws:iam::<ACCOUNT_ID>:instance-profile/<PREFIX>-production-*"
     },
     {
-      "Sid": "PassOwnRolesToElasticBeanstalkAndEc2",
+      "Sid": "PassOwnRolesToEbAndEc2",
       "Effect": "Allow",
       "Action": "iam:PassRole",
       "Resource": "arn:aws:iam::<ACCOUNT_ID>:role/<PREFIX>-production-*",
@@ -243,7 +243,24 @@
       "Sid": "ServiceLinkedRoles",
       "Effect": "Allow",
       "Action": "iam:CreateServiceLinkedRole",
-      "Resource": "arn:aws:iam::<ACCOUNT_ID>:role/aws-service-role/*"
+      "Resource": [
+        "arn:aws:iam::*:role/aws-service-role/autoscaling.amazonaws.com/*",
+        "arn:aws:iam::*:role/aws-service-role/elasticache.amazonaws.com/*",
+        "arn:aws:iam::*:role/aws-service-role/elasticbeanstalk.amazonaws.com/*",
+        "arn:aws:iam::*:role/aws-service-role/elasticloadbalancing.amazonaws.com/*",
+        "arn:aws:iam::*:role/aws-service-role/rds.amazonaws.com/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "iam:AWSServiceName": [
+            "autoscaling.amazonaws.com",
+            "elasticache.amazonaws.com",
+            "elasticbeanstalk.amazonaws.com",
+            "elasticloadbalancing.amazonaws.com",
+            "rds.amazonaws.com"
+          ]
+        }
+      }
     }
   ]
 }
