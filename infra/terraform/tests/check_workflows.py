@@ -764,6 +764,9 @@ ENVIRONMENTS = ("test", "production")
 TAG_SCOPED_SERVICES = {"ec2", "autoscaling", "elasticloadbalancing", "cloudformation", "cloudfront", "acm", "cloudwatch"}
 # Calls with no resource to tag: nothing narrower than "*" exists.
 UNTAGGABLE_ACTIONS = {"cloudwatch:PutMetricData"}
+# Actions an aws:ResourceTag condition does not apply to (no resource type),
+# found in a tag-conditioned statement once (Access Analyzer).
+NO_RESOURCE_TAG = {"ec2:DescribeLaunchTemplateVersions"}
 # The name sets each role must be denied: the other environment, and the
 # retired staging names (a stack built under them may still exist in the
 # account until someone destroys it).
@@ -1354,13 +1357,29 @@ for name, policy in policies.items():
         check(denies(policy, "elasticbeanstalk:CreateConfigurationTemplate",
                      f"arn:aws:elasticbeanstalk:us-east-1:<ACCOUNT_ID>:configurationtemplate/<PREFIX>-{environment}/t"),
               f"{fname}.json: must deny elasticbeanstalk:CreateConfigurationTemplate")
-        # User data and launch template data can hold secrets: readable only on
-        # resources tagged with this environment.
+        # User data and launch template data can hold secrets. An instance's:
+        # readable only on instances tagged with this environment. A launch
+        # template's (DescribeLaunchTemplateVersions) has no resource, so no
+        # tag condition applies to it: a Deny on aws:ResourceTag never matched
+        # (Access Analyzer DENY_WITH_UNSUPPORTED_TAG_CONDITION_KEY_FOR_SERVICE).
+        # The stack has no launch template of its own; Elastic Beanstalk's
+        # are read by CloudFormation and Auto Scaling on the role's behalf
+        # (aws:ViaAWSService), so the role's own calls are denied outright.
         check(any(st.get("Effect") == "Deny" and as_list(st.get("Resource")) == ["*"]
-                  and {"ec2:DescribeInstanceAttribute", "ec2:DescribeLaunchTemplateVersions"} <= set(as_list(st.get("Action")))
+                  and "ec2:DescribeInstanceAttribute" in as_list(st.get("Action"))
                   and st.get("Condition") == {"StringNotEquals": {"aws:ResourceTag/Environment": environment}}
                   for st in policy["Statement"]),
-              f"{fname}.json: must deny ec2:DescribeInstanceAttribute / DescribeLaunchTemplateVersions unless tagged Environment={environment}")
+              f"{fname}.json: must deny ec2:DescribeInstanceAttribute unless tagged Environment={environment}")
+        check(any(st.get("Effect") == "Deny" and as_list(st.get("Resource")) == ["*"]
+                  and as_list(st.get("Action")) == ["ec2:DescribeLaunchTemplateVersions"]
+                  and st.get("Condition") == {"Bool": {"aws:ViaAWSService": "false"}}
+                  for st in policy["Statement"]),
+              f"{fname}.json: must deny its own ec2:DescribeLaunchTemplateVersions calls (Bool aws:ViaAWSService = false)")
+        for st in policy["Statement"]:
+            keys = {k for entries in st.get("Condition", {}).values() for k in entries}
+            untaggable = set(as_list(st.get("Action", []))) & NO_RESOURCE_TAG
+            check(not (untaggable and any(TAG_KEY.fullmatch(k) for k in keys)),
+                  f"{fname}.json: {sorted(untaggable)} support no aws:ResourceTag condition; a statement that needs one never applies to them")
         # One state bucket holds both environments' state and production's
         # backups (<PREFIX>/production/backups/). Each role reads and writes
         # only its own <PREFIX>/<env>/, may not create or reconfigure the
