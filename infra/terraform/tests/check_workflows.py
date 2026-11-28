@@ -982,6 +982,8 @@ def tag_conditions_hold(cond, tags):
                 ok = value in as_list(wanted)
             elif op == "StringLike":
                 ok = value is not None and any(fnmatchcase(value, w) for w in as_list(wanted))
+            elif op == "Null":
+                ok = (value is None) == (str(wanted).lower() == "true")
             else:
                 ok = False
             if not ok:
@@ -1427,8 +1429,13 @@ for name, policy in policies.items():
             check(not extra, f"{fname}.json: unconditioned Allow on '*' outside the allowlist: {extra}")
         if "*" not in as_list(st.get("Resource", [])):
             tagging = [a for a in actions if any(fnmatchcase(t, a) for t in TAGGING_ACTIONS)]
-            check(not tagging or (own_tags(cond, "ResourceTag", environment) and tag_keys_limited(cond)),
-                  f"{fname}.json: {tagging} on named resources needs own aws:ResourceTag and aws:TagKeys conditions")
+            # Tag-on-create without a CreateAction key (CloudFront): only a
+            # resource with no Project tag yet, and only with its own tags.
+            untagged_only = (own_tags(cond, "RequestTag", environment)
+                             and cond.get("Null", {}).get("aws:ResourceTag/Project") == "true")
+            check(not tagging or ((own_tags(cond, "ResourceTag", environment) or untagged_only) and tag_keys_limited(cond)),
+                  f"{fname}.json: {tagging} on named resources needs own aws:ResourceTag (or own aws:RequestTag on a "
+                  f"resource with no Project tag) and aws:TagKeys conditions")
         for a in actions:
             check(not DISTRIBUTION_WRITE.search(a) or tagged,
                   f"{fname}.json: {a} may only be allowed tag-scoped to Environment={environment}")
@@ -1448,6 +1455,18 @@ for name, policy in policies.items():
             check(not matching(policy, "Allow", action, SES_IDENTITY),
                   f"{fname}.json: no statement may allow {action} in the test stack")
 
+    if kind == "apply":
+        # A first CloudFront create (CreateDistributionWithTags) also needs
+        # TagResource on the new, untagged distribution. Accepted residual
+        # (README): another project's untagged distribution could be tagged
+        # this way too. A tagged one (another project's), and the live ones, cannot.
+        _new = "arn:aws:cloudfront::<ACCOUNT_ID>:distribution/ENEW"
+        check(allows_tagged(policy, "cloudfront:TagResource", _new, {}),
+              f"{fname}.json: must allow cloudfront:TagResource on a new (untagged) distribution, with its own tags")
+        check(not allows_tagged(policy, "cloudfront:TagResource", _new, {"Project": "meetlab"}),
+              f"{fname}.json: must not allow cloudfront:TagResource on another project's tagged distribution")
+        for live in [a for a in LIVE_SAMPLES if ":distribution/" in a]:
+            check(denies(policy, "cloudfront:TagResource", live), f"{fname}.json: must deny cloudfront:TagResource on {live}")
     if kind == "apply":
         check(not allows(policy, "s3:GetObject", "arn:aws:s3:::someone-elses-bucket/key"),
               f"{fname}.json: must not read objects in buckets that are not its own")
