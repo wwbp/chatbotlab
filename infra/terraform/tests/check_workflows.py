@@ -1894,6 +1894,30 @@ if VALIDATE.exists():
         check((run_validate(fake) == 0) == ok, f"bootstrap/validate.sh: must {'pass' if ok else 'fail'} when {label}")
 
 
+# --- The boundary lets the stack's EB instance role do its job ---------------
+# The boundary caps the roles the stack creates, so every action the
+# instance role is granted in iam.tf must be inside each boundary (an
+# Allow there, by action), or the application loses it silently. Not the
+# non-actions bedrock:Converse / ConverseStream (authorised as InvokeModel*),
+# nor SES sends in test, which its boundary denies on purpose.
+_iam_tf = (TERRAFORM / "iam.tf").read_text()
+_instance_actions = set()
+for _block in re.findall(r'resource "aws_iam_role_policy" "\w+" \{', _iam_tf):
+    _body = tf_block(_iam_tf, _block[:-2])
+    if "role = aws_iam_role.eb_instance_role.name" in _body:
+        for _a in re.findall(r'Action\s*=\s*(\[[^\]]*\]|"[^"]*")', _body):
+            _instance_actions |= set(re.findall(r'"([\w-]+:[\w*]+)"', _a))
+check({"bedrock:InvokeModel", "s3:GetObject", "secretsmanager:GetSecretValue"} <= _instance_actions,
+      f"iam.tf: could not read the EB instance role's actions, found {sorted(_instance_actions)}")
+for env_name in ENVIRONMENTS:
+    for action in sorted(_instance_actions - {"bedrock:Converse", "bedrock:ConverseStream"}):
+        if env_name == "test" and action.startswith("ses:Send"):
+            continue
+        check(any(fnmatchcase(action.lower(), a.lower()) for st in policies[f"boundary-{env_name}"]["Statement"]
+                     if st.get("Effect") == "Allow" for a in as_list(st.get("Action", []))),
+              f"boundary-{env_name}.json: must allow {action}, which iam.tf grants the EB instance role")
+
+
 # --- Edge: DNS records in the shared Route 53 zone, and the web ACL ------------
 # The zone (wwbp.org) holds the live deployment's records, SES's DKIM, MAIL
 # FROM and DMARC records and other projects'. Each apply role may change only
