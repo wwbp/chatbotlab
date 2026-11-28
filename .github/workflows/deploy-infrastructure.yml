@@ -250,45 +250,34 @@ jobs:
         uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ steps.aws.outputs.role }}
+          # A first production apply (RDS, Elastic Beanstalk, CloudFront) can
+          # outlast the default hour. At most the roles' max_session_duration
+          # (bootstrap/main.tf).
+          role-duration-seconds: 7200
           aws-region: us-east-1
           allowed-account-ids: ${{ steps.aws.outputs.account }}
 
-      # ── 5. Find the S3 state bucket; create it on a first apply ──────────────
+      # ── 5. Find the S3 state bucket ──────────────────────────────────────────
       # Deterministic name: "<TF_PROJECT_PREFIX>-tfstate-<ACCOUNT_ID>" — no random
       # suffix. The prefix comes from a secret so the repository does not
       # publish the names of live AWS resources.
-      # The bucket holds both environments' state (and production's backups),
-      # so only production creates it: the test role may not create or
-      # reconfigure it, and may list only <prefix>/test/.
+      # The bucket holds both environments' state (and production's backups).
+      # infra/terraform/bootstrap creates and protects it, applied by a
+      # person with the apply roles; neither role may create or reconfigure
+      # it, and each may list only its own keys.
       - name: Bootstrap Terraform state backend
         id: bootstrap
         env:
           TF_PROJECT_PREFIX: ${{ secrets.TF_PROJECT_PREFIX }}
-          ACTION: ${{ inputs.action }}
         run: |
           ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
           BUCKET="${TF_PROJECT_PREFIX}-tfstate-${ACCOUNT_ID}"
 
-          if aws s3api head-bucket --bucket "$BUCKET" 2>/dev/null; then
-            echo "State bucket already exists: $BUCKET"
-          elif [[ "$ACTION" != "apply" ]]; then
-            echo "::error::The state bucket does not exist yet. A plan creates nothing; run with action = apply to build the first environment."
+          if ! aws s3api head-bucket --bucket "$BUCKET" 2>/dev/null; then
+            echo "::error::The state bucket $BUCKET does not exist (or this role cannot see it). An administrator creates it with the apply roles: apply infra/terraform/bootstrap (infra/terraform/README.md, \"One-time setup (the owner)\")."
             exit 1
-          elif [[ "$ENVIRONMENT" != "production" ]]; then
-            echo "::error::The state bucket $BUCKET does not exist yet, and the test role may not create it (it also holds production's state). Create it first: build production once, or have an administrator create it from infra/terraform/bootstrap."
-            exit 1
-          else
-            aws s3api create-bucket --bucket "$BUCKET" --region us-east-1
-            aws s3api put-bucket-versioning --bucket "$BUCKET" \
-              --versioning-configuration Status=Enabled
-            aws s3api put-bucket-encryption --bucket "$BUCKET" \
-              --server-side-encryption-configuration \
-              '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"},"BucketKeyEnabled":true}]}'
-            aws s3api put-public-access-block --bucket "$BUCKET" \
-              --public-access-block-configuration \
-              "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true"
-            echo "State bucket created: $BUCKET"
           fi
+          echo "State bucket: $BUCKET"
 
           # State used to live at one key for the whole project, and that
           # stack was always "production". Starting again from an empty

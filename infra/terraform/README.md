@@ -271,11 +271,13 @@ isolated by policy:
   read-only to both; in the account's `elasticbeanstalk-<region>-<account>`
   storage bucket each role writes only its own `<PREFIX>-<env>/` keys;
 - **the shared state bucket**: one bucket, so production's existing state
-  stays where it is. The test role reads and writes only `<PREFIX>/test/`,
-  may list no other prefix, may not create, delete or reconfigure the
-  bucket (production's first apply, or an administrator, creates it), and
-  is denied `<PREFIX>/production/`, where production's state and the
-  Destroy workflow's backups live;
+  stays where it is. `bootstrap/` creates and protects it; neither role
+  may create, delete or reconfigure it. The test role reads and writes
+  only `<PREFIX>/test/`, may list no other prefix, and is denied
+  `<PREFIX>/production/`, where production's state and the Destroy
+  workflow's backups live; production reads and writes only
+  `<PREFIX>/production/` and lists only that and the old
+  `<PREFIX>/terraform.tfstate`;
 - **account-wide reads** are metadata only, from an allowlist that
   `tests/check_workflows.py` enforces: neither role (nor any role a stack
   creates) may read Elastic Beanstalk configuration settings (the
@@ -309,9 +311,9 @@ isolated by policy:
   `<SITE_DOMAIN>` records whenever it applies, and the variable is what
   holds the change back to the cutover. Web ACLs:
   only `<PREFIX>-<env>-*`, never the live distributions' `CreatedByCloudFront-*`.
-  The roles' existing policies need this added (re-create them from
-  `bootstrap/iam/` with the `sed` below) before the first apply of this
-  change; the boundaries are unchanged;
+  The roles' existing policies need this added (re-apply `bootstrap/`, see
+  the one-time setup below) before the first apply of this change; the
+  boundaries are unchanged;
 - **email**: the test role and every role the test stack creates (its
   boundary, `<PREFIX>-terraform-boundary-test`) are denied `ses:Send*`, so
   the test stack cannot send real email through the account's SES
@@ -355,25 +357,43 @@ within the test role's limits. Read the branch before you approve.
 
 ### One-time setup (the owner)
 
-The policies are committed in `bootstrap/iam/` and checked by
-`tests/check_workflows.py`. Replace `<ACCOUNT_ID>` (`TF_AWS_ACCOUNT_ID`), `<PREFIX>` (the value of `TF_PROJECT_PREFIX`),
-`<SES_FROM_DOMAIN>`, `<SITE_DOMAIN>` (production's public name, `bot.wwbp.org`), `<ZONE_NAME>` (the Route 53 zone,
-`dns_zone_name`: `wwbp.org`) and `<ZONE_ID>` (its hosted zone ID: `aws route53 list-hosted-zones-by-name --dns-name wwbp.org`) before using them, for example:
+The apply roles, their policies and the boundaries are Terraform in
+`bootstrap/` (next to the state bucket), applied **by a person with
+administrator credentials, never by CI**: an apply role that could change its
+own IAM could widen itself. `bootstrap/` renders the committed policies in
+`bootstrap/iam/` (the files `tests/check_workflows.py` checks), replacing
+each placeholder with a variable, and refuses to plan if any placeholder is
+left, a policy is over IAM's size limit, the credentials are for another
+account, or the GitHub OIDC provider is missing or lacks the audience
+`sts.amazonaws.com`. Its state is `bootstrap/terraform.tfstate` in the state
+bucket, outside the `<PREFIX>/<env>/` keys the apply roles can reach.
 
-```bash
-for f in bootstrap/iam/*.json; do
-  sed -e "s/<ACCOUNT_ID>/$ACCOUNT_ID/g" -e "s/<PREFIX>/$PREFIX/g" \
-      -e "s/<SES_FROM_DOMAIN>/$SES_FROM_DOMAIN/g" -e "s/<SITE_DOMAIN>/$SITE_DOMAIN/g" \
-      -e "s/<ZONE_NAME>/$ZONE_NAME/g" -e "s/<ZONE_ID>/$ZONE_ID/g" "$f" > "/tmp/$(basename "$f")"
-done
+| Placeholder | Variable | Value |
+|---|---|---|
+| `<ACCOUNT_ID>` | `account_id` | `TF_AWS_ACCOUNT_ID` |
+| `<PREFIX>` | `project_name` | `TF_PROJECT_PREFIX` |
+| `<SES_FROM_DOMAIN>` | `ses_from_domain` | the SES sending domain, `bot.wwbp.org` |
+| `<SITE_DOMAIN>` | `site_domain` | production's public name, `bot.wwbp.org` |
+| `<ZONE_NAME>` | `zone_name` | the Route 53 zone (`dns_zone_name`), `wwbp.org` |
+| `<ZONE_ID>` | `zone_id` | its hosted zone ID: `aws route53 list-hosted-zones-by-name --dns-name wwbp.org` |
+
+Write them to `bootstrap/bootstrap.tfvars` (git ignores it):
+
+```hcl
+project_name    = "<PREFIX>"
+account_id      = "<ACCOUNT_ID>"
+ses_from_domain = "bot.wwbp.org"
+site_domain     = "bot.wwbp.org"
+zone_name       = "wwbp.org"
+zone_id         = "<ZONE_ID>"
 ```
 
-In the one account, as an administrator, step 1 once and steps 2 and 3
-twice (with `<env>` = `production`, then `<env>` = `test`):
+What it creates, for `<env>` = `production` and `test`:
 
 1. **GitHub OIDC provider** `token.actions.githubusercontent.com` (audience
-   `sts.amazonaws.com`). Check with `aws iam list-open-id-connect-providers`;
-   if missing, `aws iam create-open-id-connect-provider --url https://token.actions.githubusercontent.com --client-id-list sts.amazonaws.com`.
+   `sts.amazonaws.com`): **not created**, only read. It is shared with other
+   lab projects. Check with `aws iam list-open-id-connect-providers`; if
+   missing, `aws iam create-open-id-connect-provider --url https://token.actions.githubusercontent.com --client-id-list sts.amazonaws.com`.
    No Terraform stack owns it: the workflows always pass
    `create_github_oidc_provider = false`. If an existing state already owns
    the provider (an older stack built with `create_github_oidc_provider =
@@ -381,22 +401,25 @@ twice (with `<env>` = `production`, then `<env>` = `test`):
    check stops the run: move it out of that state with
    `terraform state rm aws_iam_openid_connect_provider.github_actions[0]`
    (by hand, with admin credentials) first.
-2. **Permissions boundary** `<PREFIX>-terraform-boundary-<env>`, a customer
-   managed policy from `bootstrap/iam/boundary-<env>.json`. It caps every
-   role the stack creates; Terraform always attaches it, so create it before
-   the first apply. **Roles that already exist** (a stack built before the
-   boundary) must get it once, before the apply policy is granted:
+2. **Permissions boundary** `<PREFIX>-terraform-boundary-<env>`, from
+   `bootstrap/iam/boundary-<env>.json`. It caps every role the stack
+   creates; Terraform always attaches it. **Roles that already exist** (a
+   stack built before the boundary) must get it once, before the apply
+   policies are granted: apply only the boundaries first
+   (`-target='aws_iam_policy.this["boundary-<env>"]'`), then
    `aws iam put-role-permissions-boundary --role-name <role> --permissions-boundary arn:aws:iam::<ACCOUNT_ID>:policy/<PREFIX>-terraform-boundary-<env>`
-   for each `<PREFIX>-<env>-*` role. The apply role cannot change a role's
-   trust policy; that is an administrator's job.
-3. **Apply role** `<PREFIX>-terraform-apply-<env>`, exactly this name (the
-   workflow builds the ARN from it). Trust: `bootstrap/iam/apply-production-trust.json`
+   for each `<PREFIX>-<env>-*` role, then the full apply. The apply role
+   cannot change a role's trust policy; that is an administrator's job.
+3. **Apply role** `<PREFIX>-terraform-apply-<env>` (the workflow builds the
+   ARN from this name), with no boundary of its own and a two-hour maximum
+   session (the workflows ask for `role-duration-seconds: 7200`: a first
+   production apply creates RDS, Elastic Beanstalk and CloudFront and can
+   outlast one hour). Trust: `bootstrap/iam/apply-production-trust.json`
    (environment `production`, ref `refs/heads/main`) or
    `bootstrap/iam/apply-test-trust.json` (environment `test`, refs
-   `refs/heads/main` and `refs/heads/test/*`).
-   Permissions: 4 customer managed policies (one would exceed IAM's
-   6144-character limit), each created from its file under exactly this name
-   and attached to the role:
+   `refs/heads/main` and `refs/heads/test/*`). Permissions:
+   4 customer managed policies (one would exceed IAM's 6144-character
+   limit), each from its file, attached to the role:
 
    | Policy name | File (production) | File (test) |
    |---|---|---|
@@ -412,8 +435,7 @@ twice (with `<env>` = `production`, then `<env>` = `test`):
    `<PREFIX>-terraform-apply-test-permissions`,
    `<PREFIX>-terraform-apply-test-abac`,
    `<PREFIX>-terraform-apply-test-guardrails` and
-   `<PREFIX>-terraform-apply-test-secrets` for test. The `-secrets` policy
-   is new: create and attach it before the first apply with this change.
+   `<PREFIX>-terraform-apply-test-secrets` for test.
    They scope RDS, ElastiCache, Elastic
    Beanstalk, logs and S3 to `<PREFIX>-<env>` names, and EC2, load
    balancing, Auto Scaling, CloudFormation, CloudFront and ACM to the
@@ -421,12 +443,77 @@ twice (with `<env>` = `production`, then `<env>` = `test`):
    environment. If the first test apply fails with AccessDenied, fix the
    test policy narrowly (a name or tag scope, never a broad Allow: the
    account is shared with production) and carry the same fix to production
-   in a pull request. **Re-apply all four policies of both roles (creating
-   `-secrets`), and both boundaries,** from this commit: the apply roles look up `<PREFIX>-<env>/*`
-   secrets and let RDS create its master user secret (`rds!db-*`, only
-   through RDS), the guardrails deny every secret value call, and the
-   boundaries let the stack's roles read their own secrets (in place of SSM
-   parameters, which nothing read).
+   in a pull request.
+
+**Run it** from `infra/terraform`, signed in as an administrator of the
+account (`aws sts get-caller-identity`). Initialise the state, one of:
+
+```bash
+BUCKET=<PREFIX>-tfstate-<ACCOUNT_ID>
+
+# The state bucket exists (aws s3api head-bucket --bucket "$BUCKET"):
+terraform -chdir=bootstrap init -backend-config="bucket=$BUCKET"
+
+# It does not exist yet: the first apply runs on local state and creates it,
+# then the state moves into it.
+printf 'terraform {\n  backend "local" {}\n}\n' > bootstrap/backend_override.tf
+terraform -chdir=bootstrap init
+#   ... plan and apply as below, then:
+rm bootstrap/backend_override.tf
+terraform -chdir=bootstrap init -migrate-state -backend-config="bucket=$BUCKET"
+terraform -chdir=bootstrap state list   # the same resources, now read from the bucket
+rm bootstrap/terraform.tfstate bootstrap/terraform.tfstate.backup   # a stale second copy
+```
+
+A local `bootstrap/terraform.tfstate` from an earlier run (setup.sh) moves
+the same way: `init -migrate-state -backend-config="bucket=$BUCKET"`, then
+remove the local files. If the
+bucket exists but is in no bootstrap state (an older workflow created it),
+adopt it before the first plan:
+
+```bash
+for r in aws_s3_bucket aws_s3_bucket_versioning aws_s3_bucket_server_side_encryption_configuration aws_s3_bucket_public_access_block; do
+  terraform -chdir=bootstrap import -var-file=bootstrap.tfvars "$r.terraform_state" "$BUCKET"
+done
+```
+
+Then plan, **read the plan**, and apply exactly that plan:
+
+```bash
+terraform -chdir=bootstrap plan -var-file=bootstrap.tfvars -out=bootstrap.tfplan
+terraform -chdir=bootstrap apply bootstrap.tfplan
+```
+
+A first run adds 10 policies, 2 roles and 8 attachments (and the bucket and
+`backend.hcl`, if new). It must not destroy or replace anything: stop if it
+does. **Re-run plan and apply after any change to `bootstrap/iam/` or
+`bootstrap/main.tf`** (once it is merged): CI checks the files, but only this
+step changes the roles. A changed policy shows as an in-place update (IAM
+keeps it as a new default version).
+
+**A role or policy already made by hand** (the old CLI steps): import it,
+then plan; expect only in-place updates (tags, session length, policy text).
+A replacement means the name differs: stop.
+
+```bash
+P=<PREFIX>; A=<ACCOUNT_ID>; E=test   # then E=production
+terraform -chdir=bootstrap import -var-file=bootstrap.tfvars "aws_iam_role.apply[\"$E\"]" "$P-terraform-apply-$E"
+terraform -chdir=bootstrap import -var-file=bootstrap.tfvars "aws_iam_policy.this[\"boundary-$E\"]" "arn:aws:iam::$A:policy/$P-terraform-boundary-$E"
+for part in permissions abac guardrails secrets; do
+  arn="arn:aws:iam::$A:policy/$P-terraform-apply-$E-$part"
+  terraform -chdir=bootstrap import -var-file=bootstrap.tfvars "aws_iam_policy.this[\"apply-$E-$part\"]" "$arn"
+  terraform -chdir=bootstrap import -var-file=bootstrap.tfvars "aws_iam_role_policy_attachment.apply[\"apply-$E-$part\"]" "$P-terraform-apply-$E/$arn"
+done
+```
+
+**Rollback.** A policy change that breaks a deploy: revert the commit, then
+plan and apply again (to undo at once, `aws iam list-policy-versions` and
+`aws iam set-default-policy-version` on the previous version, and let the
+next apply catch up). To stop managing the roles here without touching them
+in AWS: `terraform -chdir=bootstrap state rm aws_iam_role_policy_attachment.apply aws_iam_role.apply aws_iam_policy.this`.
+To cut CI off, decline its runs in the GitHub Environments. Do not run
+`terraform destroy` here: the state bucket has `prevent_destroy`, and the
+boundaries cap the stacks' roles.
 
 In GitHub (**Settings**):
 
@@ -460,9 +547,8 @@ In GitHub (**Settings**):
    site with them.
 
 Then run the workflow from `main` or a `test/*` branch: environment `test`, action `apply`. The
-test role cannot create the shared state bucket: if no production apply has
-created it yet, create it first from `bootstrap/` (as an administrator,
-`terraform -chdir=bootstrap apply -var project_name=$PREFIX`).
+test role cannot create the shared state bucket; `bootstrap/` created it
+(or adopted it) above.
 
 ### Secrets in the state file
 
