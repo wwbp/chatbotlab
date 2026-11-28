@@ -7,10 +7,10 @@ stack. The same tests run against the local stack, staging, production
 
 | # | File | Journey |
 |---|------|---------|
-| 1 | `test_1_participant_chat.py` | A participant opens a bot link and sends a message. The reply arrives as people see it: the typing indicator, then each chunk as its own bubble, not before the reading delay. A reload of the same link shows the conversation, so it was stored. |
+| 1 | `test_1_participant_chat.py` | A participant opens a bot link and sends a message. The reply arrives as people see it: the typing indicator, then each chunk as its own bubble. The first chunk does not appear before the reading delay plus its own typing time. Locally the bot must have humanlike delays on, and the mock reply comes in three chunks (`MOCK_LLM_REPLY`). A reload of the same link shows the conversation, so it was stored. |
 | 2 | `test_2_staff_roles.py` | The superuser, a Config editor and a Data viewer sign in. Each one's admin front page (groups, models, the add/change/view links) must equal `expected/roles.json`, and the pages listed there must return 403. A Config editor gets a Save button on a bot. A Data viewer gets only Close. |
-| 3 | `test_3_studies_export.py` | A Data viewer opens Studies, filters by condition and by date, and downloads a study's zip. The zip holds the four CSVs and their row counts match the page. Locally they must also equal `expected/local_study.json`. |
-| 4 | `test_4_invite_and_reset.py` | The superuser invites a person as a Data viewer, then resends the email with "Send set-password email". The email says the link expires in 3 days. A resend makes the older link stop working. The link works once. The person signs in and sees what a Data viewer sees. Later they reset the password from "Forgotten your login credentials?". The account is deleted at the end. |
+| 3 | `test_3_studies_export.py` | A Data viewer opens Studies and filters by condition and by date (a range around the study keeps its row; a range before it removes it). Then the Data viewer and downloads a study's zip. The zip holds the four CSVs and their row counts match the page. Locally they must also equal `expected/local_study.json`. |
+| 4 | `test_4_invite_and_reset.py` | The superuser invites a person as a Data viewer, then resends the email with "Send set-password email". The email must say the link expires in 3 days. The 3-day limit itself is checked by backend tests in `api/chatbot/tests/test_invite_email.py` (the link works just before 3 days and not after), not here. A resend makes the older link stop working. The link works once. The person signs in and sees what a Data viewer sees. Later they reset the password from "Forgotten your login credentials?". The account is deleted at the end. |
 
 A change in the UX fails as a diff against `expected/*.json`. When the
 change is intended, update the JSON in the same pull request.
@@ -26,11 +26,34 @@ change is intended, update the JSON in the same pull request.
 | `E2E_BOT_NAME` | The bot journey 1 chats with | `E2E Bot` (seeded locally) |
 | `E2E_STUDY` | The study journey 3 opens | `e2e-study` (seeded locally) |
 | `E2E_MAIL_LOG_CMD` | A command that prints the console email backend's output | unset: the email-content steps skip |
-| `E2E_READ_ONLY` | `1` skips every test that writes, sends email or downloads participant data | unset |
+| `E2E_READ_ONLY` | `1` makes a writable host read-only. Any value other than unset, `0` or `1` stops the run | unset |
 
-A step that needs an account you did not give is skipped, not failed. The
-journeys never print a password. Put them in your shell from a password
-manager, not in a file in the repository.
+Read-only mode fails closed. Only `localhost`, `127.0.0.1` and
+`dev.bot.wwbp.org` may be written to. Every other host, production included,
+is read-only, whatever `E2E_READ_ONLY` says. In read-only mode:
+
+- Tests marked `writes` are skipped. Mark every test that writes, sends
+  email or downloads participant data.
+- Every browser context also blocks each request other than GET or HEAD,
+  except signing in and out. So a test that someone forgot to mark still
+  cannot change anything.
+
+`--e2e-expect=local|staging|prod` (default `local`) says where the run is.
+That decides which skips are allowed:
+
+| `--e2e-expect` | Skips allowed |
+|---|---|
+| `local` | none |
+| `staging` | the steps that read email content |
+| `prod` | those steps, read-only skips, and roles with no account given |
+
+Any other skip fails the run, so a run that silently tested nothing cannot
+pass.
+
+Passwords are wrapped so that a traceback or `-l` shows `'***'`. The
+`test_0_harness.py` tests check this rule, the read-only rules and the skip
+rules. Put passwords in your shell from a password manager, not in a file in
+the repository.
 
 ## Run locally
 
@@ -59,8 +82,8 @@ The stack has no volumes. If you already have an image built from the same
 `E2E_BACKEND_IMAGE=<image> docker compose -f e2e/compose.yml up -d --no-build --wait`.
 The code is mounted, so the image only provides the dependencies.
 
-When a run fails, it saves a Playwright trace to `e2e/test-results/`. To open it, run
-`playwright show-trace <file>`.
+The journeys record no traces or screenshots, so a password can never end up
+in a saved file. To debug a failure, run with `--headed --slowmo 500`.
 
 ## Run against staging (dev.bot.wwbp.org)
 
@@ -70,7 +93,7 @@ export E2E_SUPERUSER=... E2E_SUPERUSER_PASSWORD=...           # staging test acc
 export E2E_CONFIG_EDITOR=... E2E_CONFIG_EDITOR_PASSWORD=...
 export E2E_DATA_VIEWER=... E2E_DATA_VIEWER_PASSWORD=...
 export E2E_BOT_NAME="<a staging bot>" E2E_STUDY="<a staging study>"
-cd e2e && pytest
+cd e2e && pytest --e2e-expect=staging
 ```
 
 Cost: journey 1 sends one real chat turn per run. That is one LLM call and
@@ -88,10 +111,10 @@ follow the link skip.
 ## Run against production (bot.wwbp.org), read-only
 
 ```sh
-export E2E_BASE_URL=https://bot.wwbp.org E2E_READ_ONLY=1
+export E2E_BASE_URL=https://bot.wwbp.org    # read-only: not a writable host
 export E2E_DATA_VIEWER=... E2E_DATA_VIEWER_PASSWORD=...    # the one test account, e.g. a Data viewer
 export E2E_STUDY="<a study>"
-cd e2e && pytest
+cd e2e && pytest --e2e-expect=prod
 ```
 
 In read-only mode these steps run: sign-in, the role's front page and its
@@ -105,7 +128,7 @@ person.
 ## CI
 
 The "E2E journeys" job in `.github/workflows/ci.yml` runs every journey
-against `e2e/compose.yml` on each pull request. It is not a required check.
+against `e2e/compose.yml` on each pull request, with `--e2e-expect=local`. It is not a required check.
 It does not run when the staging and production deploys call CI, so it
 cannot block a deploy. It never runs against a deployed stack: those runs
 are by hand, with the commands above.
