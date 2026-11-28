@@ -171,6 +171,10 @@ jobs:
     timeout-minutes: 25
     env:
       E2E_MAIL_LOG_CMD: docker logs chatbotlab-e2e-backend-1
+      # seed.py creates these; a journey without its account would skip.
+      E2E_SUPERUSER: e2e-admin
+      E2E_CONFIG_EDITOR: e2e-config
+      E2E_DATA_VIEWER: e2e-viewer
     steps:
       - uses: actions/checkout@v7
 
@@ -207,8 +211,13 @@ jobs:
           pip install -r e2e/requirements.txt
           playwright install --with-deps chromium
 
+      # Here every account and the email log exist, so a skip is a fault.
       - name: Run the journeys
-        run: cd e2e && pytest
+        shell: bash
+        run: |
+          cd e2e
+          pytest | tee "$RUNNER_TEMP/e2e.log"
+          if grep -q '^SKIPPED' "$RUNNER_TEMP/e2e.log"; then echo "::error::A journey skipped"; exit 1; fi
 
       - name: Server logs
         if: failure()

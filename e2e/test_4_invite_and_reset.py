@@ -51,6 +51,11 @@ def person(browser, browser_context_args, _sessions):
         context.close()
 
 
+def invited(person):
+    if "user_url" not in person:
+        pytest.skip("no one was invited (see the invite test)")
+
+
 def one_link(message, base_url):
     """The set-password link, checked to point at this site; returns its path."""
     links = LINK.findall(message.get_payload())
@@ -91,6 +96,7 @@ def test_superuser_invites_a_person(staff_page, person):
 def test_invite_link_sets_the_password_once(
     browser, browser_context_args, person, base_url
 ):
+    invited(person)
     invites = [
         m for m in sent_emails(person["email"]) if m["Subject"] == INVITE_SUBJECT
     ]
@@ -119,6 +125,7 @@ def test_invite_link_sets_the_password_once(
 def test_person_resets_a_forgotten_password(
     browser, browser_context_args, person, base_url
 ):
+    invited(person)
     page = browser.new_context(**browser_context_args).new_page()
     page.goto("/api/admin/login/")
     page.get_by_role("link", name="Forgotten your login credentials?").click()

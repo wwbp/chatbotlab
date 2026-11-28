@@ -1,6 +1,7 @@
-"""Journey 1: a participant opens a bot link, chats, sees the reply arrive the
-humanlike way (typing indicator, then each chunk as its own bubble, no sooner
-than the reading delay) and the conversation is stored (a reload shows it).
+"""Journey 1: a participant opens a bot link and chats. The reply arrives with
+the bot's delays (the typing indicator, then each chunk as its own bubble, no
+sooner than the reading delay), and the conversation is stored (a reload
+shows it).
 
 One real chat turn per run against a deployed stack (cents); with MOCK_LLM
 locally, none.
