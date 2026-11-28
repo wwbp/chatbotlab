@@ -20,25 +20,30 @@ allowlist says why. What stays, on purpose:
 
 ## Tags and billing
 
-Every resource Terraform creates gets, through the providers' `default_tags`
-(`infra/terraform/locals.tf`, checked by `tests/iam_scope.tftest.hcl`):
+| Tag | Terraform stacks | Hand-built live resources (tagged 2026-11-28) |
+|---|---|---|
+| `Project` | `chatbotlab` (from `var.project_name`, the `TF_PROJECT_PREFIX` secret) | `chatbotlab` |
+| `Environment` | `production` or `test` | `production` or `staging` |
+| `Stack` | not set | `legacy` |
+| `ManagedBy` | `terraform` | not set |
 
-| Tag | Value |
-|---|---|
-| `Project` | `chatbotlab` (from `var.project_name`, the `TF_PROJECT_PREFIX` secret) |
-| `Environment` | `production` or `test` |
-| `ManagedBy` | `terraform` |
+Terraform sets its tags on every resource through the providers'
+`default_tags` (`infra/terraform/locals.tf`, checked by
+`tests/iam_scope.tftest.hcl`). `Stack = legacy` marks what the cutover
+replaces, so the old and new stacks' costs can be told apart while both run.
 
-To see ChatbotLab's costs, an account administrator activates the tag once:
-Billing and Cost Management, **Cost allocation tags**, select `Project` (and
-`Environment`) under user-defined tags, **Activate**. A tag key is listed only
-after a tagged resource exists, and costs are grouped only from activation
-on (it can take 24 hours to show). Then, in **Cost Explorer**, group by
-*Tag: Project* or filter on `Project = chatbotlab`; group by
-*Tag: Environment* to split production from test.
-
-The hand-built live resources carry no `Project` tag, so their costs show
-as "No tag key" until they are retired.
+**Activating the tags is not done in this account.** The ChatbotLab AWS
+account is a member of Penn's AWS Organization, and only the Organization's
+management account can activate cost allocation tags (in a member account,
+the Cost allocation tags page answers "Linked account doesn't have access").
+The owner asks Penn's central AWS team to activate the user-defined tags
+`Project`, `Environment` and `Stack` in the management account. Costs are
+grouped only from activation on, and it can take 24 hours to show. Then, in
+**Cost Explorer**, filter on `Project = chatbotlab`, and group by
+*Tag: Environment* to split production from test and staging, or by
+*Tag: Stack* to split the legacy stack from the Terraform one. (Whether
+Cost Explorer opens in a member account is also the management account's
+setting; if it does not, the central team can run the report.)
 
 ## Old to new
 
