@@ -44,7 +44,7 @@ services:
       - ../api:/app
       - ./seed.py:/e2e/seed.py:ro
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       <<: *db
       DEBUG: "True"
@@ -52,6 +52,8 @@ services:
       REDIS_URL: redis://redis:6379
       MOCK_LLM: "true"
       MOCK_LLM_P50_MS: "300"
+      # Three short sentences: three chunks for journey 1.
+      MOCK_LLM_REPLY: Thanks for your message. I am the e2e bot. This reply has three short sentences.
       MOCK_MODERATION_P50_MS: "50"
       SITE_URL: http://localhost:3000
       EMAIL_BACKEND: django.core.mail.backends.console.EmailBackend

@@ -4,10 +4,16 @@
 # deployment.
 import datetime as dt
 import os
+import sys
 
 from chatbot.models import Bot, Conversation, Keystroke, SurveyResponse, Utterance
 from django.contrib.auth.models import Group, User
 from django.utils import timezone
+
+# Refuses anywhere but the e2e stack: it sets passwords and adds data.
+if os.environ.get("MOCK_LLM") != "true":
+    print("seed.py runs only on the e2e stack (MOCK_LLM=true)", file=sys.stderr)
+    raise SystemExit(1)
 
 for env, role in (
     ("E2E_SUPERUSER", None),
@@ -31,6 +37,8 @@ Bot.objects.get_or_create(
         "prompt": "You are a test bot.",
         "ai_model": Bot.get_default_model(),
         "initial_utterance": "Hi! I am the e2e bot.",
+        "humanlike_delay": True,
+        "chunk_messages": True,
     },
 )
 
