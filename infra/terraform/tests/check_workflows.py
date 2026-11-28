@@ -1267,8 +1267,12 @@ check(
 POLICY_CHECK_SUBJECTS = {f"{repo}:{what}" for repo in REPO_SUBJECTS
                          for what in ("pull_request", "ref:refs/heads/staging", "ref:refs/heads/main")}
 _pc = load_policy("policy-check-permissions")
-check(_pc["Statement"] == [{"Effect": "Allow", "Action": "access-analyzer:ValidatePolicy", "Resource": "*"}],
-      "policy-check-permissions.json: exactly one statement, Allow access-analyzer:ValidatePolicy on *")
+# The Deny of everything else also caps what a same-account resource policy
+# could grant this pull-request-reachable role.
+check(_pc["Statement"] == [{"Effect": "Allow", "Action": "access-analyzer:ValidatePolicy", "Resource": "*"},
+                           {"Effect": "Deny", "NotAction": "access-analyzer:ValidatePolicy", "Resource": "*"}],
+      "policy-check-permissions.json: exactly Allow access-analyzer:ValidatePolicy on *, and Deny NotAction "
+      "access-analyzer:ValidatePolicy on *")
 _pt = load_policy("policy-check-trust")
 check(len(_pt["Statement"]) == 1, "policy-check-trust.json: needs exactly one statement")
 _pts = (_pt["Statement"] or [{}])[0]

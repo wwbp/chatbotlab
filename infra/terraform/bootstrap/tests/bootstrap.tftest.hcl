@@ -80,7 +80,7 @@ run "policy_check_role_only_validates_policies" {
   }
 
   assert {
-    condition     = jsondecode(aws_iam_policy.this["policy-check-permissions"].policy).Statement == [{ Effect = "Allow", Action = "access-analyzer:ValidatePolicy", Resource = "*" }]
+    condition     = jsondecode(aws_iam_policy.this["policy-check-permissions"].policy).Statement[0] == { Effect = "Allow", Action = "access-analyzer:ValidatePolicy", Resource = "*" }
     error_message = "its only permission is access-analyzer:ValidatePolicy"
   }
 
