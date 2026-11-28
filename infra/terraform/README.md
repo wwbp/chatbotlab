@@ -14,7 +14,9 @@ nothing to configure in the AWS console after apply completes.
 > (see `docs/naming.md`). Throughout these docs it is written as
 > `<project-prefix>` or `<PREFIX>`.
 >
-> No stack exists yet, so nothing is renamed by choosing it. Once one does,
+> No `chatbotlab` stack exists yet, so nothing is renamed by choosing it (a
+> partial, unused June 2026 stack under the old prefix does exist; it is
+> removed at the teardown, see `docs/naming.md`). Once one does,
 > **changing `project_name` recreates every resource of that stack, the
 > database included**: set it once and leave it.
 
