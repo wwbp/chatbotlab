@@ -160,6 +160,10 @@ jobs:
         uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ steps.aws.outputs.role }}
+          # A first production apply (RDS, Elastic Beanstalk, CloudFront) can
+          # outlast the default hour. At most the roles' max_session_duration
+          # (bootstrap/main.tf).
+          role-duration-seconds: 7200
           aws-region: us-east-1
           allowed-account-ids: ${{ steps.aws.outputs.account }}
 
