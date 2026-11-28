@@ -20,7 +20,12 @@ import pytest
 LOCAL = json.loads((Path(__file__).parent / "expected/local_study.json").read_text())
 STUDY = os.getenv("E2E_STUDY", LOCAL["study"])
 EXPECTED = LOCAL if STUDY == LOCAL["study"] else None
-FILES = {"conversations.csv", "utterances.csv", "keystrokes.csv", "survey_responses.csv"}
+FILES = {
+    "conversations.csv",
+    "utterances.csv",
+    "keystrokes.csv",
+    "survey_responses.csv",
+}
 
 
 def study_row(page):

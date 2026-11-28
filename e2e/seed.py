@@ -5,10 +5,9 @@
 import datetime as dt
 import os
 
+from chatbot.models import Bot, Conversation, Keystroke, SurveyResponse, Utterance
 from django.contrib.auth.models import Group, User
 from django.utils import timezone
-
-from chatbot.models import Bot, Conversation, Keystroke, SurveyResponse, Utterance
 
 for env, role in (
     ("E2E_SUPERUSER", None),

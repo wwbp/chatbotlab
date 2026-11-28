@@ -18,8 +18,9 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import pytest
-from conftest import log_in, sent_emails
 from playwright.sync_api import expect
+
+from conftest import admin_index, log_in, sent_emails
 
 pytestmark = pytest.mark.not_read_only
 
@@ -87,8 +88,12 @@ def test_superuser_invites_a_person(staff_page, person):
     )
 
 
-def test_invite_link_sets_the_password_once(browser, browser_context_args, person, base_url):
-    invites = [m for m in sent_emails(person["email"]) if m["Subject"] == INVITE_SUBJECT]
+def test_invite_link_sets_the_password_once(
+    browser, browser_context_args, person, base_url
+):
+    invites = [
+        m for m in sent_emails(person["email"]) if m["Subject"] == INVITE_SUBJECT
+    ]
     assert len(invites) == 2  # the invite, then the resend
     body = invites[-1].get_payload()
     assert "expires in 3 days" in body
@@ -103,10 +108,7 @@ def test_invite_link_sets_the_password_once(browser, browser_context_args, perso
 
     set_password(page, last, person["password"])
     log_in(page, person["email"].lower(), person["password"])
-    page.goto("/api/admin/")
-    from test_2_staff_roles import INDEX
-
-    assert page.evaluate(INDEX) == DATA_VIEWER
+    assert admin_index(page) == DATA_VIEWER
 
     # One use only.
     page.goto(last)
@@ -114,7 +116,9 @@ def test_invite_link_sets_the_password_once(browser, browser_context_args, perso
     page.context.close()
 
 
-def test_person_resets_a_forgotten_password(browser, browser_context_args, person, base_url):
+def test_person_resets_a_forgotten_password(
+    browser, browser_context_args, person, base_url
+):
     page = browser.new_context(**browser_context_args).new_page()
     page.goto("/api/admin/login/")
     page.get_by_role("link", name="Forgotten your login credentials?").click()

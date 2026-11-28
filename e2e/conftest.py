@@ -63,6 +63,23 @@ def log_in(page, username, password):
     expect(page.get_by_role("button", name="Log out")).to_be_visible()
 
 
+# The admin front page as {group: {model: "add change" | "change" | "view"}}.
+_INDEX_JS = """() => Object.fromEntries(
+  [...document.querySelectorAll('#content-main .module')].map(module => [
+    module.querySelector('caption').innerText.trim(),
+    Object.fromEntries([...module.querySelectorAll('tr[class^="model-"]')].map(row => [
+      row.querySelector('th').innerText.trim(),
+      [...row.querySelectorAll('td a')].map(a => a.className.replace('link', '')).join(' '),
+    ])),
+  ]))"""
+
+
+def admin_index(page):
+    """The admin front page as {group: {model: "add change" | "change" | "view"}}."""
+    page.goto("/api/admin/")
+    return page.evaluate(_INDEX_JS)
+
+
 @pytest.fixture(scope="session")
 def _sessions():
     return {}
