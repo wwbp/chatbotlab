@@ -6,8 +6,8 @@
 #   1. Checks that the tools I need (terraform, aws CLI) are installed
 #   2. Checks that AWS credentials are configured
 #   3. Checks that terraform.tfvars exists (copy from terraform.tfvars.example)
-#   4. Runs the bootstrap step to create the S3 state bucket (skips if
-#      already done)
+#   4. Checks that bootstrap/ has been applied (backend.hcl exists); a person
+#      applies it by hand, see README.md
 #   5. Runs `terraform init` pointing at the backend created in step 4
 #   6. Runs `terraform apply` to provision all infrastructure
 #   7. Prints the GitHub Actions secrets you need to configure
@@ -109,10 +109,9 @@ ENVIRONMENT=$(grep -E '^\s*environment\s*=' "$TFVARS" | head -1 | cut -d'"' -f2)
 if [[ -f "$BACKEND_HCL" ]]; then
   info "backend.hcl already exists — skipping bootstrap (state backend is already provisioned)"
 else
-  info "Running bootstrap to create the S3 state bucket..."
-  terraform init -reconfigure -input=false
-  terraform apply -auto-approve -input=false -var="project_name=$PROJECT_NAME"
-  info "Bootstrap complete. backend.hcl written to $BACKEND_HCL"
+  # bootstrap/ also creates the CI apply roles: a person plans, reads and
+  # applies it, never an -auto-approve here.
+  die "backend.hcl not found. Apply bootstrap/ first (README.md, \"One-time setup (the owner)\"); it writes backend.hcl."
 fi
 
 # -----------------------------------------------------------------------------
