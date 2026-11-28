@@ -1578,6 +1578,12 @@ check("s/<ACCOUNT_ID>/" not in _readme and "create-policy" not in _readme and "a
 for needle in ("bootstrap.tfvars", "terraform -chdir=bootstrap init -backend-config=", "terraform -chdir=bootstrap plan",
                "terraform -chdir=bootstrap apply", "terraform -chdir=bootstrap import", "-migrate-state"):
     check(needle in _setup, f"README.md: the one-time setup must show `{needle}`")
+# After moving the first run's local state into the bucket, the local copy is
+# a stale second state: it goes.
+check(_setup.find("-migrate-state") < _setup.find("rm bootstrap/terraform.tfstate"),
+      "README.md: after init -migrate-state, remove the local bootstrap/terraform.tfstate*")
+check("production's first apply, or an administrator, creates it" not in _readme,
+      "README.md: bootstrap/ creates the state bucket, not a production apply")
 
 
 # --- Edge: DNS records in the shared Route 53 zone, and the web ACL ------------
