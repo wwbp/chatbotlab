@@ -149,7 +149,8 @@
           "aws:RequestTag/Project": "<PREFIX>"
         },
         "Null": {
-          "aws:ResourceTag/Project": "true"
+          "aws:ResourceTag/Project": "true",
+          "aws:ResourceTag/Environment": "true"
         },
         "ForAllValues:StringLike": {
           "aws:TagKeys": [
