@@ -342,6 +342,19 @@ Residual risks, accepted for now:
   authorised on the source ARN too: confirm with
   `aws iam simulate-principal-policy` at the first apply that neither role
   can use another project's database or snapshot as a source.
+- **CloudFront tag-on-create** (`TagOnCreateCloudFront`): a new distribution
+  has no tags when it is created with tags, so each apply role may
+  `cloudfront:TagResource` any distribution with neither a `Project` nor an
+  `Environment` tag (only that action, only on distributions; checked). An
+  approved run could so adopt another project's untagged distribution and
+  then manage it: a website misconfigured, no data. The live ones are denied by ID.
+- **Verify at the first test apply** that the launch-template user-data Deny
+  (`DenyOwnLaunchTemplateDataReads`, `aws:ViaAWSService = false`) does not
+  block Elastic Beanstalk or CloudFormation; an AccessDenied on
+  `ec2:DescribeLaunchTemplateVersions` without "via a service" means it does.
+- `iam.tf` grants the EB instance role `bedrock:Converse` and
+  `bedrock:ConverseStream`, which are not IAM actions (Access Analyzer
+  INVALID_ACTION): harmless, the calls are authorised as `InvokeModel*`.
 
 Shared spend: Bedrock (`bedrock:InvokeModel*` is allowed to both stacks'
 instance roles) bills the one account, and nothing separates the test
