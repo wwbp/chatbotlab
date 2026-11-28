@@ -3,7 +3,7 @@
 #
 # I use ElastiCache Serverless (not a traditional cluster) for two reasons:
 #   1. No cluster sizing or node count to manage — capacity scales automatically.
-#   2. It matches the existing production setup (humanlikebotcache-5rqgxm),
+#   2. It matches the live hand-built production cache (docs/naming.md),
 #      making migration straightforward.
 #
 # ElastiCache Serverless always enforces TLS. The connection string I inject

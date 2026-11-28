@@ -228,7 +228,7 @@ def run_integration_tests():
     import django
 
     # Setup Django
-    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "generic_chatbot.settings")
+    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "chatbotlab.settings")
     django.setup()
 
     # Create test instance and run tests

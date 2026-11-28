@@ -11,7 +11,7 @@ import os
 
 from django.db.backends.mysql import base
 
-from generic_chatbot import aws_secrets
+from chatbotlab import aws_secrets
 
 ACCESS_DENIED = 1045
 

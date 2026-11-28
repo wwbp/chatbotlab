@@ -16,7 +16,7 @@ from chatbot.services.moderation import ModerationResult
 from chatbot.services.runchat import run_chat_round
 
 # Setup Django
-os.environ.setdefault("DJANGO_SETTINGS_MODULE", "generic_chatbot.settings")
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "chatbotlab.settings")
 django.setup()
 
 

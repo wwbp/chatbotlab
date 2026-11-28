@@ -98,7 +98,7 @@ resource "aws_db_instance" "main" {
   # (rds!db-<id>, rotated every 7 days), so it never passes through
   # Terraform or its state. The application reads it at start
   # (DATABASE_SECRET_ID in elasticbeanstalk.tf) and again after a rotation
-  # (api/generic_chatbot/db/base.py).
+  # (api/chatbotlab/db/base.py).
   manage_master_user_password = true
 
   # Networking — private subnets only, no public endpoint

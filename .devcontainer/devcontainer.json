@@ -1,5 +1,5 @@
 {
-  "name": "Humanlike Chatbot",
+  "name": "ChatbotLab",
   "dockerComposeFile": "docker-compose.yml",
   "service": "backend",
   "workspaceFolder": "/app",

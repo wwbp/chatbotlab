@@ -41,7 +41,7 @@ fixable = ["ALL"]
 unfixable = []
 
 [tool.ruff.lint.isort]
-known-first-party = ["chatbot", "server", "generic_chatbot"]
+known-first-party = ["chatbot", "server", "chatbotlab"]
 
 [tool.ruff.format]
 # Like Black, use double quotes for strings.
