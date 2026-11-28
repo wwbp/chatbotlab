@@ -342,6 +342,19 @@ Residual risks, accepted for now:
   authorised on the source ARN too: confirm with
   `aws iam simulate-principal-policy` at the first apply that neither role
   can use another project's database or snapshot as a source.
+- **CloudFront tag-on-create** (`TagOnCreateCloudFront`): a new distribution
+  has no tags when it is created with tags, so each apply role may
+  `cloudfront:TagResource` any distribution with neither a `Project` nor an
+  `Environment` tag (only that action, only on distributions; checked). An
+  approved run could so adopt another project's untagged distribution and
+  then manage it: a website misconfigured, no data. The live ones are denied by ID.
+- **Verify at the first test apply** that the launch-template user-data Deny
+  (`DenyOwnLaunchTemplateDataReads`, `aws:ViaAWSService = false`) does not
+  block Elastic Beanstalk or CloudFormation; an AccessDenied on
+  `ec2:DescribeLaunchTemplateVersions` without "via a service" means it does.
+- `iam.tf` grants the EB instance role `bedrock:Converse` and
+  `bedrock:ConverseStream`, which are not IAM actions (Access Analyzer
+  INVALID_ACTION): harmless, the calls are authorised as `InvokeModel*`.
 
 Shared spend: Bedrock (`bedrock:InvokeModel*` is allowed to both stacks'
 instance roles) bills the one account, and nothing separates the test
@@ -445,6 +458,21 @@ What it creates, for `<env>` = `production` and `test`:
    account is shared with production) and carry the same fix to production
    in a pull request.
 
+Bootstrap also creates the role **`<PREFIX>-iam-policy-check`**, which
+ci.yml's "IAM policy check" job assumes (GitHub OIDC; trust
+`bootstrap/iam/policy-check-trust.json`: this repository's pull requests and
+its `staging` and `main` branches). Its one permission
+(`bootstrap/iam/policy-check-permissions.json`, attached as
+`<PREFIX>-terraform-policy-check-permissions`) is
+`access-analyzer:ValidatePolicy`, which sends policy text to IAM Access
+Analyzer and reads nothing in the account. The job runs
+`bootstrap/validate.sh` and fails on any ERROR, SECURITY_WARNING or finding
+not in `bootstrap/access-analyzer-allowlist.json` (each entry says why it is
+accepted). It is not a required check; it skips with a warning on a fork's
+pull request (no OIDC token, no secrets) and when staging.yml or
+production.yml run ci.yml (they pass no secrets), and it fails until the
+role exists.
+
 **Run it** from `infra/terraform`, signed in as an administrator of the
 account (`aws sts get-caller-identity`). Initialise the state, one of:
 
@@ -477,19 +505,71 @@ for r in aws_s3_bucket aws_s3_bucket_versioning aws_s3_bucket_server_side_encryp
 done
 ```
 
-Then plan, **read the plan**, and apply exactly that plan:
+Then **validate the policies with IAM Access Analyzer**, plan, **read the
+plan**, and apply exactly that plan. CreatePolicy refuses some malformed
+policies only at apply time and accepts others that grant less than they say
+(a Deny whose condition never applies, an action that does not exist);
+`validate.sh` renders every `bootstrap/iam/` file as bootstrap does, calls
+`aws accessanalyzer validate-policy` (any credentials allowed that action;
+it reads nothing in the account) and fails on a failed call, any ERROR or
+SECURITY_WARNING, and any finding not in
+`bootstrap/access-analyzer-allowlist.json`. Do not plan until it passes:
 
 ```bash
+bash bootstrap/validate.sh bootstrap/bootstrap.tfvars
 terraform -chdir=bootstrap plan -var-file=bootstrap.tfvars -out=bootstrap.tfplan
 terraform -chdir=bootstrap apply bootstrap.tfplan
 ```
 
-A first run adds 10 policies, 2 roles and 8 attachments (and the bucket and
+A first run adds 11 policies, 3 roles and 9 attachments (and the bucket and
 `backend.hcl`, if new). It must not destroy or replace anything: stop if it
 does. **Re-run plan and apply after any change to `bootstrap/iam/` or
 `bootstrap/main.tf`** (once it is merged): CI checks the files, but only this
 step changes the roles. A changed policy shows as an in-place update (IAM
 keeps it as a new default version).
+
+**Finishing the first apply (November 2026).** The first apply ran on local
+state in the owner's `.claude/worktrees/bootstrap-run` checkout and stopped
+part way: AWS refused four policies (MalformedPolicyDocument: both
+boundaries and both guardrails). Its `bootstrap/terraform.tfstate` holds 15
+entries: 6 policies (`permissions`, `abac` and `secrets` for each
+environment), the 2 apply roles, the state bucket and its 3 settings,
+`backend.hcl`, and the 2 data sources. Once the fix is merged, from that same
+checkout (the state, `bootstrap.tfvars` and `backend_override.tf` are
+untracked and stay where they are), with administrator credentials:
+
+```bash
+cd .claude/worktrees/bootstrap-run          # from the main checkout
+git status --short                           # no tracked changes, or stop
+git fetch origin && git switch --detach origin/staging
+cd infra/terraform
+cp bootstrap/terraform.tfstate bootstrap/terraform.tfstate.before-fix   # a spare copy
+terraform -chdir=bootstrap init              # still the local backend (backend_override.tf)
+terraform -chdir=bootstrap state list        # the 15 entries above
+bash bootstrap/validate.sh bootstrap/bootstrap.tfvars
+terraform -chdir=bootstrap plan -var-file=bootstrap.tfvars -out=bootstrap.tfplan
+```
+
+The plan must read **15 to add, 4 to change, 0 to destroy**: create the 4
+refused policies (`boundary-<env>`, `apply-<env>-guardrails`), the
+`<PREFIX>-iam-policy-check` role and its policy, and the 8 apply-role
+attachments plus the policy check's; update in place `apply-<env>-abac` and
+`apply-<env>-permissions` (IAM keeps each as a new default version). Nothing
+else changes, nothing is replaced or destroyed: otherwise stop. Then apply
+it, and move the state into the bucket:
+
+```bash
+terraform -chdir=bootstrap apply bootstrap.tfplan
+BUCKET=<PREFIX>-tfstate-<ACCOUNT_ID>
+rm bootstrap/backend_override.tf
+terraform -chdir=bootstrap init -migrate-state -backend-config="bucket=$BUCKET"
+terraform -chdir=bootstrap state list        # 30 entries, now read from the bucket
+terraform -chdir=bootstrap plan -var-file=bootstrap.tfvars   # No changes.
+rm bootstrap/terraform.tfstate bootstrap/terraform.tfstate.backup bootstrap/terraform.tfstate.before-fix bootstrap/bootstrap.tfplan
+```
+
+Then re-run the "IAM policy check" job of any open pull request: it now
+assumes the role and passes.
 
 **A role or policy already made by hand** (the old CLI steps): import it,
 then plan; expect only in-place updates (tags, session length, policy text).

@@ -1,0 +1,25 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": {
+        "Federated": "arn:aws:iam::<ACCOUNT_ID>:oidc-provider/token.actions.githubusercontent.com"
+      },
+      "Action": "sts:AssumeRoleWithWebIdentity",
+      "Condition": {
+        "StringEquals": {
+          "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+          "token.actions.githubusercontent.com:sub": [
+            "repo:wwbp/chatbotlab:pull_request",
+            "repo:wwbp/chatbotlab:ref:refs/heads/main",
+            "repo:wwbp/chatbotlab:ref:refs/heads/staging",
+            "repo:wwbp@42522115/chatbotlab@882137210:pull_request",
+            "repo:wwbp@42522115/chatbotlab@882137210:ref:refs/heads/main",
+            "repo:wwbp@42522115/chatbotlab@882137210:ref:refs/heads/staging"
+          ]
+        }
+      }
+    }
+  ]
+}

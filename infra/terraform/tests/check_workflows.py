@@ -396,8 +396,47 @@ def triggers_of(text):
 # Environment (and its secrets) or any secret: the pull-request path runs only
 # offline checks (ci.yml, "Terraform test"). A reusable workflow a
 # pull-request workflow calls is held to the same rule.
-def pr_access_problems(name, seen=()):
-    text = all_workflows.get(name, "")
+#
+# One exception, held to its own rules below: ci.yml's "IAM policy check"
+# job assumes <PREFIX>-iam-policy-check, whose only permission is
+# access-analyzer:ValidatePolicy (it sends policy text, reads nothing), and
+# runs only bootstrap/validate.sh, whose only AWS call is validate-policy.
+POLICY_CHECK_JOB = "iam-policy-check"
+POLICY_CHECK_ROLE = 'role=arn:aws:iam::${TF_AWS_ACCOUNT_ID}:role/${TF_PROJECT_PREFIX}-iam-policy-check'
+SKIP_IF = "if: steps.role.outputs.skip != 'true'"
+
+
+def policy_check_job_problems(job):
+    problems = []
+    if not job:
+        return ["missing"]
+    if "\n    name: IAM policy check\n" not in "\n" + job:
+        problems.append("name must be 'IAM policy check'")
+    perms = re.search(r"\n    permissions:\n((?:      .*\n)+)", "\n" + job + "\n")
+    if not perms or sorted(l.strip() for l in perms.group(1).splitlines()) != ["contents: read", "id-token: write"]:
+        problems.append("permissions must be exactly contents: read and id-token: write")
+    if set(re.findall(r"secrets\.(\w+)", job)) != {"TF_AWS_ACCOUNT_ID", "TF_PROJECT_PREFIX"}:
+        problems.append("must read exactly the secrets TF_AWS_ACCOUNT_ID and TF_PROJECT_PREFIX")
+    if re.search(r"^\s+environment:\s*\S", job, re.M) or "secrets: inherit" in job:
+        problems.append("no GitHub Environment, no inherited secrets")
+    if re.findall(r"\brole=[^\s\"']+", job) != [POLICY_CHECK_ROLE] or "role-to-assume: ${{ steps.role.outputs.role }}" not in job:
+        problems.append(f"must assume exactly {POLICY_CHECK_ROLE.split('=', 1)[1]}")
+    uses = {u.split("@")[0] for u in re.findall(r"uses:\s*(\S+)", job)}
+    if uses != {"actions/checkout", "aws-actions/configure-aws-credentials"}:
+        problems.append(f"may use only actions/checkout and configure-aws-credentials, uses {sorted(uses)}")
+    if re.search(r"(?<![\w$/:-])aws\s+[a-z]", job) or "bash infra/terraform/bootstrap/validate.sh" not in job:
+        problems.append("may call AWS only through bash infra/terraform/bootstrap/validate.sh")
+    if "::warning title=IAM policy check skipped::" not in job or "GITHUB_STEP_SUMMARY" not in job:
+        problems.append("a skip (fork pull request, no secrets) must show a warning and a step summary")
+    if not all(SKIP_IF in st for st in steps_of(job)[1:]):
+        problems.append(f"every step after the first needs '{SKIP_IF}'")
+    return problems
+
+
+def pr_access_problems(name, seen=(), text=None):
+    text = all_workflows.get(name, "") if text is None else text
+    if name == "ci.yml" and POLICY_CHECK_JOB in jobs_of(text):
+        text = text.replace(jobs_of(text)[POLICY_CHECK_JOB], "\n")  # judged by policy_check_job_problems
     problems = []
     if re.search(r"\bid-token:\s*write\b|\bwrite-all\b", text):
         problems.append("id-token: write")
@@ -422,6 +461,28 @@ check("ci.yml" in pr_workflows, "ci.yml must run on pull requests (the offline c
 for name in pr_workflows:
     problems = pr_access_problems(name)
     check(not problems, f"{name}: runs on pull requests, so it must not use {problems}")
+_ci = all_workflows["ci.yml"]
+_policy_check = jobs_of(_ci).get(POLICY_CHECK_JOB, "")
+check(not policy_check_job_problems(_policy_check),
+      f"ci.yml job '{POLICY_CHECK_JOB}': {policy_check_job_problems(_policy_check)}")
+# The rule itself: another job asking for a token, or this job doing more, is refused.
+if _policy_check:
+    _other = "\n  sneaky:\n    runs-on: ubuntu-latest\n    permissions:\n      id-token: write\n    steps:\n      - run: true\n"
+    check(pr_access_problems("ci.yml", text=_ci + _other),
+          "pr_access_problems: a second ci.yml job with id-token: write must be refused")
+    check(pr_access_problems("ci.yml", text=_ci.replace("\n  " + POLICY_CHECK_JOB + ":\n", "\n  renamed:\n")),
+          "pr_access_problems: the policy check under another job name must be refused")
+    for label, mutated in (
+        ("another AWS call", _policy_check + "\n      - " + SKIP_IF + "\n        run: aws s3 ls\n"),
+        ("another secret", _policy_check.replace("secrets.TF_PROJECT_PREFIX", "secrets.GH_PAT", 1)),
+        ("another role", _policy_check.replace("-iam-policy-check", "-terraform-apply-test")),
+        ("a step without the skip guard", _policy_check.replace(SKIP_IF, "if: true", 1)),
+    ):
+        check(policy_check_job_problems(mutated), f"policy_check_job_problems: must refuse {label}")
+for job_name, title in (("backend-lint", "Backend lint"), ("backend-test", "Backend test"), ("frontend-lint", "Frontend lint"),
+                        ("frontend-test", "Frontend test"), ("terraform-test", "Terraform test")):
+    check(f"\n    name: {title}\n" in "\n" + jobs_of(_ci).get(job_name, ""),
+          f"ci.yml: keep the job '{job_name}' named '{title}' (a required check)")
 
 # The pull-request checks of the Terraform code, all offline.
 terraform_test = jobs_of(all_workflows["ci.yml"]).get("terraform-test", "")
@@ -764,6 +825,10 @@ ENVIRONMENTS = ("test", "production")
 TAG_SCOPED_SERVICES = {"ec2", "autoscaling", "elasticloadbalancing", "cloudformation", "cloudfront", "acm", "cloudwatch"}
 # Calls with no resource to tag: nothing narrower than "*" exists.
 UNTAGGABLE_ACTIONS = {"cloudwatch:PutMetricData"}
+# Actions an aws:ResourceTag condition does not apply to (no resource type),
+# found in a tag-conditioned statement once (Access Analyzer).
+# DescribeLaunchConfigurations returns user data too, and also has no resource.
+NO_RESOURCE_TAG = {"ec2:DescribeLaunchTemplateVersions", "autoscaling:DescribeLaunchConfigurations"}
 # The name sets each role must be denied: the other environment, and the
 # retired staging names (a stack built under them may still exist in the
 # account until someone destroys it).
@@ -829,7 +894,7 @@ STAR_ALLOWLIST = {
     "elasticbeanstalk:DescribeE*", "elasticbeanstalk:DescribeI*", "elasticbeanstalk:DescribeP*",
     "elasticbeanstalk:List*", "elasticloadbalancing:Describe*", "iam:Get*", "iam:List*", "logs:Describe*",
     "rds:Describe*", "rds:ListTagsForResource", "route53:Get*", "route53:List*", "s3:ListAllMyBuckets", "sts:GetCallerIdentity",
-    "bedrock:Converse*", "bedrock:InvokeModel*", "cloudwatch:PutMetricData",
+    "bedrock:InvokeModel*", "cloudwatch:PutMetricData",
 }
 # Statements that may only appear tag-scoped (own aws:ResourceTag or
 # aws:RequestTag): writes to CloudFront distributions, which serve the live
@@ -918,6 +983,8 @@ def tag_conditions_hold(cond, tags):
                 ok = value in as_list(wanted)
             elif op == "StringLike":
                 ok = value is not None and any(fnmatchcase(value, w) for w in as_list(wanted))
+            elif op == "Null":
+                ok = (value is None) == (str(wanted).lower() == "true")
             else:
                 ok = False
             if not ok:
@@ -1058,6 +1125,46 @@ def tag_scope_problems(st, environment):
     return problems
 
 
+# Tag-on-create without a CreateAction key: CloudFront's
+# CreateDistributionWithTags authorises TagResource on the new distribution,
+# which has no tags yet. The one statement allowed to match on missing tags
+# (Null aws:ResourceTag/...): exactly that action on distributions, with both
+# tags absent and its own request tags. Accepted residual (README): another
+# project's untagged distribution matches too.
+CF_DISTRIBUTIONS = "arn:aws:cloudfront::<ACCOUNT_ID>:distribution/*"
+
+
+def untagged_create_ok(st, environment):
+    cond = st.get("Condition", {})
+    return (as_list(st.get("Action")) == ["cloudfront:TagResource"]
+            and as_list(st.get("Resource")) == [CF_DISTRIBUTIONS]
+            and own_tags(cond, "RequestTag", environment) and tag_keys_limited(cond)
+            and cond.get("Null") == {"aws:ResourceTag/Project": "true", "aws:ResourceTag/Environment": "true"})
+
+
+def null_tag_problems(st, environment):
+    """An Allow matching on absent resource tags anywhere but the one exception."""
+    nulls = [k for k in st.get("Condition", {}).get("Null", {}) if TAG_KEY.fullmatch(k)]
+    if st.get("Effect") != "Allow" or not nulls or untagged_create_ok(st, environment):
+        return []
+    return [f"an Allow on absent resource tags ({nulls}) is allowed only as cloudfront:TagResource on "
+            f"{CF_DISTRIBUTIONS} with Null true on both aws:ResourceTag/Project and aws:ResourceTag/Environment"]
+
+
+_cf = {"Effect": "Allow", "Action": "cloudfront:TagResource", "Resource": CF_DISTRIBUTIONS,
+       "Condition": {"StringEquals": {"aws:RequestTag/Environment": "test", "aws:RequestTag/Project": "<PREFIX>"},
+                     "Null": {"aws:ResourceTag/Project": "true", "aws:ResourceTag/Environment": "true"},
+                     "ForAllValues:StringEquals": {"aws:TagKeys": ["Environment", "Project"]}}}
+for label, st, ok in (
+    ("CloudFront tag-on-create", _cf, True),
+    ("the pattern on ec2:CreateTags", {**_cf, "Action": "ec2:CreateTags", "Resource": "*"}, False),
+    ("the pattern on cloudfront:UpdateDistribution", {**_cf, "Action": "cloudfront:UpdateDistribution"}, False),
+    ("only one Null key", {**_cf, "Condition": {**_cf["Condition"], "Null": {"aws:ResourceTag/Project": "true"}}}, False),
+):
+    check(bool(null_tag_problems(st, "test")) != ok,
+          f"null_tag_problems: fixture '{label}' should be {'accepted' if ok else 'refused'}")
+
+
 # The validator itself: statements that must be refused, and ones it must pass.
 _tags = lambda kind, op="StringEquals": {op: {f"aws:{kind}/Environment": "test", f"aws:{kind}/Project": "<PREFIX>"}}
 _keys = {"ForAllValues:StringEquals": {"aws:TagKeys": ["Environment", "Project"]}}
@@ -1148,16 +1255,56 @@ for env_name in ENVIRONMENTS:
 check(
     not (set(p.stem for p in IAM.glob("*.json"))
          - {f"{r}-{k}" for r in ROLES for k in ("trust", *ROLE_PARTS[r.split("-")[0]])}
-         - {f"boundary-{e}" for e in ENVIRONMENTS}) if IAM.exists() else True,
+         - {f"boundary-{e}" for e in ENVIRONMENTS}
+         - {"policy-check-trust", "policy-check-permissions"}) if IAM.exists() else True,
     "bootstrap/iam/: holds a policy file this check does not know about",
 )
 
+# The "IAM policy check" job's role (<PREFIX>-iam-policy-check): the one AWS
+# access a pull request gets. It may only call Access Analyzer's
+# validate-policy, which sends policy text and reads nothing in the account
+# (the action takes no resource, hence "*"), and only from this repository's
+# pull requests and its staging and main branches.
+POLICY_CHECK_SUBJECTS = {f"{repo}:{what}" for repo in REPO_SUBJECTS
+                         for what in ("pull_request", "ref:refs/heads/staging", "ref:refs/heads/main")}
+_pc = load_policy("policy-check-permissions")
+# The Deny of everything else also caps what a same-account resource policy
+# could grant this pull-request-reachable role.
+check(_pc["Statement"] == [{"Effect": "Allow", "Action": "access-analyzer:ValidatePolicy", "Resource": "*"},
+                           {"Effect": "Deny", "NotAction": "access-analyzer:ValidatePolicy", "Resource": "*"}],
+      "policy-check-permissions.json: exactly Allow access-analyzer:ValidatePolicy on *, and Deny NotAction "
+      "access-analyzer:ValidatePolicy on *")
+_pt = load_policy("policy-check-trust")
+check(len(_pt["Statement"]) == 1, "policy-check-trust.json: needs exactly one statement")
+_pts = (_pt["Statement"] or [{}])[0]
+check(_pts.get("Effect") == "Allow" and _pts.get("Action") == "sts:AssumeRoleWithWebIdentity"
+      and _pts.get("Principal") == {"Federated": OIDC_ARN},
+      "policy-check-trust.json: must allow only sts:AssumeRoleWithWebIdentity from the GitHub OIDC provider")
+check(_pts.get("Condition") == {"StringEquals": {f"{OIDC}:aud": "sts.amazonaws.com",
+                                                 f"{OIDC}:sub": sorted(POLICY_CHECK_SUBJECTS)}},
+      f"policy-check-trust.json: needs exactly StringEquals aud = sts.amazonaws.com and sub = {sorted(POLICY_CHECK_SUBJECTS)}")
+# No apply role (nor a role the stack creates) can change it or its policy.
+for name, policy in policies.items():
+    for action in ("iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:UpdateAssumeRolePolicy", "iam:DeleteRole", "iam:TagRole"):
+        check(not allows(policy, action, "arn:aws:iam::<ACCOUNT_ID>:role/<PREFIX>-iam-policy-check"),
+              f"{name}: allows {action} on the policy check's role")
+
 # IAM size limits (characters without whitespace), with the placeholders
 # replaced by long real values: a policy that fits only with short ones fails
-# at setup time.
+# at setup time. The prefix is as long as bootstrap/main.tf lets it be: 16
+# characters. The prefix is chatbotlab (10, docs/naming.md); 16 leaves room
+# for a rename without spending the boundaries' 6144 characters on a
+# hypothetical 37-character one (every Deny there repeats it).
+PREFIX_MAX = 16
+bootstrap_tf = (TERRAFORM / "bootstrap" / "main.tf").read_text()
+prefix_rule = re.search(r'regex\("\^\[a-z0-9\]\[a-z0-9-\]\{0,(\d+)\}\$", var\.project_name\)', bootstrap_tf)
+check(prefix_rule and int(prefix_rule.group(1)) + 1 == PREFIX_MAX,
+      f"bootstrap/main.tf: project_name must be validated to at most {PREFIX_MAX} characters, the length the size check assumes")
+
+
 def iam_size(path):
     text = json.dumps(json.loads(path.read_text()), separators=(",", ":"))
-    return len(text.replace("<PREFIX>", "x" * 24).replace("<SES_FROM_DOMAIN>", "x" * 30).replace("<SITE_DOMAIN>", "x" * 30)
+    return len(text.replace("<PREFIX>", "x" * PREFIX_MAX).replace("<SES_FROM_DOMAIN>", "x" * 30).replace("<SITE_DOMAIN>", "x" * 30)
             .replace("<ZONE_NAME>", "x" * 30).replace("<ZONE_ID>", "x" * 32))
 
 
@@ -1165,7 +1312,71 @@ for path in sorted(IAM.glob("*.json")) if IAM.exists() else []:
     # Trust policy: 2048. Everything else is a customer managed policy: 6144.
     limit = 2048 if path.stem.endswith("-trust") else 6144
     check(iam_size(path) <= limit,
-          f"bootstrap/iam/{path.name}: {iam_size(path)} characters with a 24-character prefix; the IAM limit is {limit}")
+          f"bootstrap/iam/{path.name}: {iam_size(path)} characters with a {PREFIX_MAX}-character prefix; the IAM limit is {limit}")
+
+# ARNs IAM accepts. CreatePolicy refused two shapes in bootstrap's first apply
+# (MalformedPolicyDocument) that every check above let through: a wildcard
+# in the service ("arn:aws:*<PREFIX>-test*": "Resource vendor must be fully
+# qualified and cannot contain regexes") and an IAM ARN without a resource
+# type ("arn:aws:iam::*:*/<PREFIX>-test-*"). The types are the error's list.
+IAM_RESOURCE_TYPES = ("user/", "federated-user/", "role/", "group/", "instance-profile/", "mfa/",
+                      "server-certificate/", "policy/", "sms-mfa/", "saml-provider/", "oidc-provider/",
+                      "report/", "access-report/", "role-template/")
+
+
+def arn_problem(arn):
+    """Why IAM would refuse `arn` in a Resource, or None."""
+    if arn == "*":
+        return None
+    parts = arn.split(":", 5)
+    if len(parts) >= 3 and (not parts[2] or re.search(r"[*?]", parts[1] + parts[2])):
+        return f"'{arn}': partition and service must be spelled out, without a wildcard"
+    if len(parts) < 6 or parts[0] != "arn":
+        return f"'{arn}' is not arn:partition:service:region:account:resource"
+    if parts[2] == "iam" and parts[5] not in ("*", "root") and not parts[5].startswith(IAM_RESOURCE_TYPES):
+        return f"'{arn}': an IAM resource is '*', root or starts with a type ({', '.join(IAM_RESOURCE_TYPES)})"
+    return None
+
+
+for label, arn, ok in (
+    ("service wildcard", "arn:aws:*<PREFIX>-test*", False),
+    ("partial service wildcard", "arn:aws:s*:::<PREFIX>-test-*", False),
+    ("IAM without a resource type", "arn:aws:iam::*:*/<PREFIX>-test-*", False),
+    ("too few fields", "arn:aws:s3:<PREFIX>-test-*", False),
+    ("IAM role", "arn:aws:iam::*:role/<PREFIX>-test-*", True),
+    ("S3 bucket", "arn:aws:s3:::<PREFIX>-test-*", True),
+    ("resource-type wildcard elsewhere", "arn:aws:rds:*:*:*:<PREFIX>-test-*", True),
+):
+    check((arn_problem(arn) is None) == ok, f"arn_problem: fixture '{label}' should be {'accepted' if ok else 'refused'}")
+
+# Not IAM actions (Access Analyzer INVALID_ACTION). CreatePolicy accepts them
+# and they grant nothing: CreateDistributionWithTags is authorised as
+# CreateDistribution plus TagResource, Converse as InvokeModel.
+NOT_ACTIONS = {"bedrock:Converse*", "cloudfront:CreateDistributionWithTags"}
+# The service-linked roles the stack's services create on first use, each
+# only for its own service: Auto Scaling and load balancing (Elastic
+# Beanstalk's environment), Elastic Beanstalk, RDS, ElastiCache.
+SLR_SERVICES = {"autoscaling.amazonaws.com", "elasticbeanstalk.amazonaws.com",
+                "elasticloadbalancing.amazonaws.com", "rds.amazonaws.com", "elasticache.amazonaws.com"}
+
+for path in sorted(IAM.glob("*.json")) if IAM.exists() else []:
+    for i, st in enumerate(as_list(json.loads(path.read_text())["Statement"])):
+        actions = as_list(st.get("Action", []))
+        check(not set(actions) & NOT_ACTIONS,
+              f"bootstrap/iam/{path.name}: Statement {i}: {sorted(set(actions) & NOT_ACTIONS)} are not IAM actions")
+        if st.get("Effect") == "Allow" and any(fnmatchcase("iam:CreateServiceLinkedRole".lower(), a.lower()) for a in actions):
+            check(
+                actions == ["iam:CreateServiceLinkedRole"]
+                and sorted(as_list(st.get("Resource"))) == sorted(f"arn:aws:iam::*:role/aws-service-role/{s}/*" for s in SLR_SERVICES)
+                and st.get("Condition") == {"StringEquals": {"iam:AWSServiceName": sorted(SLR_SERVICES)}},
+                f"bootstrap/iam/{path.name}: Statement {i}: iam:CreateServiceLinkedRole alone, on "
+                f"role/aws-service-role/<service>/* and with iam:AWSServiceName, for exactly {sorted(SLR_SERVICES)}",
+            )
+        arns = [r for key in ("Resource", "NotResource") for r in as_list(st.get(key, []))]
+        arns += as_list(st.get("Principal", {}).get("Federated", [])) if isinstance(st.get("Principal"), dict) else []
+        for arn in arns:
+            problem = arn_problem(arn)
+            check(problem is None, f"bootstrap/iam/{path.name}: Statement {i} ({st.get('Sid', 'no Sid')}): {problem}")
 
 live_statements = {}
 for name, policy in policies.items():
@@ -1183,6 +1394,8 @@ for name, policy in policies.items():
         for action in as_list(st.get("Action", [])):
             check(action not in ("*", "iam:*"), f"{fname}.json: '{action}' is never allowed")
         for problem in tag_scope_problems(st, environment):
+            check(False, f"{fname}.json: {problem}")
+        for problem in null_tag_problems(st, environment):
             check(False, f"{fname}.json: {problem}")
 
     # Live deployment: denied by name, and by tag where EB names resources
@@ -1263,8 +1476,10 @@ for name, policy in policies.items():
             check(not extra, f"{fname}.json: unconditioned Allow on '*' outside the allowlist: {extra}")
         if "*" not in as_list(st.get("Resource", [])):
             tagging = [a for a in actions if any(fnmatchcase(t, a) for t in TAGGING_ACTIONS)]
-            check(not tagging or (own_tags(cond, "ResourceTag", environment) and tag_keys_limited(cond)),
-                  f"{fname}.json: {tagging} on named resources needs own aws:ResourceTag and aws:TagKeys conditions")
+            untagged_only = untagged_create_ok(st, environment)
+            check(not tagging or ((own_tags(cond, "ResourceTag", environment) or untagged_only) and tag_keys_limited(cond)),
+                  f"{fname}.json: {tagging} on named resources needs own aws:ResourceTag (or own aws:RequestTag on a "
+                  f"distribution with no Project or Environment tag) and aws:TagKeys conditions")
         for a in actions:
             check(not DISTRIBUTION_WRITE.search(a) or tagged,
                   f"{fname}.json: {a} may only be allowed tag-scoped to Environment={environment}")
@@ -1285,6 +1500,18 @@ for name, policy in policies.items():
                   f"{fname}.json: no statement may allow {action} in the test stack")
 
     if kind == "apply":
+        # A first CloudFront create (CreateDistributionWithTags) also needs
+        # TagResource on the new, untagged distribution. Accepted residual
+        # (README): another project's untagged distribution could be tagged
+        # this way too. A tagged one (another project's), and the live ones, cannot.
+        _new = "arn:aws:cloudfront::<ACCOUNT_ID>:distribution/ENEW"
+        check(allows_tagged(policy, "cloudfront:TagResource", _new, {}),
+              f"{fname}.json: must allow cloudfront:TagResource on a new (untagged) distribution, with its own tags")
+        check(not allows_tagged(policy, "cloudfront:TagResource", _new, {"Project": "meetlab"}),
+              f"{fname}.json: must not allow cloudfront:TagResource on another project's tagged distribution")
+        for live in [a for a in LIVE_SAMPLES if ":distribution/" in a]:
+            check(denies(policy, "cloudfront:TagResource", live), f"{fname}.json: must deny cloudfront:TagResource on {live}")
+    if kind == "apply":
         check(not allows(policy, "s3:GetObject", "arn:aws:s3:::someone-elses-bucket/key"),
               f"{fname}.json: must not read objects in buckets that are not its own")
     if kind == "apply":
@@ -1301,13 +1528,29 @@ for name, policy in policies.items():
         check(denies(policy, "elasticbeanstalk:CreateConfigurationTemplate",
                      f"arn:aws:elasticbeanstalk:us-east-1:<ACCOUNT_ID>:configurationtemplate/<PREFIX>-{environment}/t"),
               f"{fname}.json: must deny elasticbeanstalk:CreateConfigurationTemplate")
-        # User data and launch template data can hold secrets: readable only on
-        # resources tagged with this environment.
+        # User data and launch template data can hold secrets. An instance's:
+        # readable only on instances tagged with this environment. A launch
+        # template's (DescribeLaunchTemplateVersions) has no resource, so no
+        # tag condition applies to it: a Deny on aws:ResourceTag never matched
+        # (Access Analyzer DENY_WITH_UNSUPPORTED_TAG_CONDITION_KEY_FOR_SERVICE).
+        # The stack has no launch template of its own; Elastic Beanstalk's
+        # are read by CloudFormation and Auto Scaling on the role's behalf
+        # (aws:ViaAWSService), so the role's own calls are denied outright.
         check(any(st.get("Effect") == "Deny" and as_list(st.get("Resource")) == ["*"]
-                  and {"ec2:DescribeInstanceAttribute", "ec2:DescribeLaunchTemplateVersions"} <= set(as_list(st.get("Action")))
+                  and "ec2:DescribeInstanceAttribute" in as_list(st.get("Action"))
                   and st.get("Condition") == {"StringNotEquals": {"aws:ResourceTag/Environment": environment}}
                   for st in policy["Statement"]),
-              f"{fname}.json: must deny ec2:DescribeInstanceAttribute / DescribeLaunchTemplateVersions unless tagged Environment={environment}")
+              f"{fname}.json: must deny ec2:DescribeInstanceAttribute unless tagged Environment={environment}")
+        check(any(st.get("Effect") == "Deny" and as_list(st.get("Resource")) == ["*"]
+                  and sorted(as_list(st.get("Action"))) == sorted(NO_RESOURCE_TAG)
+                  and st.get("Condition") == {"Bool": {"aws:ViaAWSService": "false"}}
+                  for st in policy["Statement"]),
+              f"{fname}.json: must deny its own {sorted(NO_RESOURCE_TAG)} calls (Bool aws:ViaAWSService = false)")
+        for st in policy["Statement"]:
+            keys = {k for entries in st.get("Condition", {}).values() for k in entries}
+            untaggable = set(as_list(st.get("Action", []))) & NO_RESOURCE_TAG
+            check(not (untaggable and any(TAG_KEY.fullmatch(k) for k in keys)),
+                  f"{fname}.json: {sorted(untaggable)} support no aws:ResourceTag condition; a statement that needs one never applies to them")
         # One state bucket holds both environments' state and production's
         # backups (<PREFIX>/production/backups/). Each role reads and writes
         # only its own <PREFIX>/<env>/, may not create or reconfigure the
@@ -1578,12 +1821,102 @@ check("s/<ACCOUNT_ID>/" not in _readme and "create-policy" not in _readme and "a
 for needle in ("bootstrap.tfvars", "terraform -chdir=bootstrap init -backend-config=", "terraform -chdir=bootstrap plan",
                "terraform -chdir=bootstrap apply", "terraform -chdir=bootstrap import", "-migrate-state"):
     check(needle in _setup, f"README.md: the one-time setup must show `{needle}`")
+# Access Analyzer before every plan: CreatePolicy rejected four policies of
+# the first apply, and accepted two that grant less than they say.
+_validate_at = _setup.find("bash bootstrap/validate.sh bootstrap/bootstrap.tfvars")
+check(0 <= _validate_at < _setup.find("terraform -chdir=bootstrap plan"),
+      "README.md: the one-time setup must run `bash bootstrap/validate.sh bootstrap/bootstrap.tfvars` before planning")
+check("iam-policy-check" in _setup, "README.md: the one-time setup must name the <PREFIX>-iam-policy-check role")
 # After moving the first run's local state into the bucket, the local copy is
 # a stale second state: it goes.
 check(_setup.find("-migrate-state") < _setup.find("rm bootstrap/terraform.tfstate"),
       "README.md: after init -migrate-state, remove the local bootstrap/terraform.tfstate*")
 check("production's first apply, or an administrator, creates it" not in _readme,
       "README.md: bootstrap/ creates the state bucket, not a production apply")
+
+# bootstrap/validate.sh: IAM Access Analyzer on every rendered bootstrap/iam/
+# file, before a person plans bootstrap and in the "IAM policy check" job.
+# CreatePolicy accepts what Access Analyzer reports (a non-action, a Deny whose
+# condition never applies), so its findings are the gate. Its one AWS call is
+# validate-policy, and it fails closed: an error once passed for "0 findings".
+VALIDATE = TERRAFORM / "bootstrap" / "validate.sh"
+ALLOWLIST = TERRAFORM / "bootstrap" / "access-analyzer-allowlist.json"
+_validate = uncommented(VALIDATE) if VALIDATE.exists() else ""
+check(VALIDATE.exists() and VALIDATE.read_text().startswith("#!/usr/bin/env bash\n") and "set -euo pipefail" in _validate,
+      "bootstrap/validate.sh: bash, with set -euo pipefail")
+_aws_calls = re.findall(r"(?<![\w$-])aws\s+[\w-]+(?:\s+[\w-]+)?", _validate)
+check(_aws_calls and set(_aws_calls) == {"aws accessanalyzer validate-policy"},
+      f"bootstrap/validate.sh: its only AWS call is aws accessanalyzer validate-policy, found {sorted(set(_aws_calls))}")
+_allowed = json.loads(ALLOWLIST.read_text()) if ALLOWLIST.exists() else []
+check(ALLOWLIST.exists(), "bootstrap/access-analyzer-allowlist.json is missing")
+for entry in _allowed:
+    check(entry.get("findingType") in ("WARNING", "SUGGESTION") and entry.get("reason", "").strip()
+          and (IAM / f"{entry.get('file')}.json").exists(),
+          f"access-analyzer-allowlist.json: an entry may accept only a WARNING or SUGGESTION, of an existing "
+          f"bootstrap/iam/ file, with a reason: {entry}")
+
+
+def run_validate(fake_aws):
+    """validate.sh's exit status with `aws` replaced by a script."""
+    import os, subprocess, tempfile
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "aws").write_text("#!/bin/sh\n" + fake_aws + "\n")
+        (Path(d) / "aws").chmod(0o755)
+        env = {**os.environ, "PATH": f"{d}:{os.environ['PATH']}", "ACCOUNT_ID": "123456789012",
+               "PROJECT_NAME": "chatbotlab", "SES_FROM_DOMAIN": "bot.example.org", "SITE_DOMAIN": "site.example.org",
+               "ZONE_NAME": "example.org", "ZONE_ID": "Z0123456789ABCDEFGHIJ"}
+        return subprocess.run(["bash", str(VALIDATE)], env=env, capture_output=True, text=True).returncode
+
+
+_finding = lambda t, code: ('{"findings": [{"findingType": "%s", "issueCode": "%s", "findingDetails": "x", '
+                            '"locations": [{"path": [{"value": "Statement"}, {"index": 0}]}]}]}' % (t, code))
+if VALIDATE.exists():
+    for label, fake, ok in (
+        ("no findings", "echo '{\"findings\": []}'", True),
+        ("the call fails", "echo 'AccessDenied' >&2; exit 254", False),
+        ("the answer is not JSON", "echo 'oops'", False),
+        ("the answer has no findings list", "echo '{}'", False),
+        ("an ERROR", f"echo '{_finding('ERROR', 'INVALID_ACTION')}'", False),
+        ("a SECURITY_WARNING", f"echo '{_finding('SECURITY_WARNING', 'DENY_WITH_UNSUPPORTED_TAG_CONDITION_KEY_FOR_SERVICE')}'", False),
+        ("a SUGGESTION not in the allowlist", f"echo '{_finding('SUGGESTION', 'SOMETHING_NEW')}'", False),
+        # jq failing inside the loop's input once passed as "0 finding(s)".
+        ("a finding without a location path",
+         "echo '{\"findings\": [{\"findingType\": \"ERROR\", \"issueCode\": \"X\", \"findingDetails\": \"x\", "
+         "\"locations\": [{}]}]}'", False),
+        # Allowlisted file, type and code, only on apply-production-trust:
+        # passes with the allowlisted details, fails with any other.
+        *((label, 'case "$*" in *AssumeRoleWithWebIdentity*environment:production*) echo \'' + json.dumps({"findings": [{
+            "findingType": "SUGGESTION", "issueCode": "CONFIRM_AUDIENCE_CLAIM_TYPE", "findingDetails": details,
+            "locations": []}]}) + "\';; *) echo '{\"findings\": []}';; esac", ok)
+          for label, details, ok in (
+              ("an allowlisted finding (control)", next((e["details"] for e in _allowed if e["file"] == "apply-production-trust"), "?"), True),
+              ("an allowlisted file/type/code with other details", "something else", False))),
+    ):
+        check((run_validate(fake) == 0) == ok, f"bootstrap/validate.sh: must {'pass' if ok else 'fail'} when {label}")
+
+
+# --- The boundary lets the stack's EB instance role do its job ---------------
+# The boundary caps the roles the stack creates, so every action the
+# instance role is granted in iam.tf must be inside each boundary (an
+# Allow there, by action), or the application loses it silently. Not the
+# non-actions bedrock:Converse / ConverseStream (authorised as InvokeModel*),
+# nor SES sends in test, which its boundary denies on purpose.
+_iam_tf = (TERRAFORM / "iam.tf").read_text()
+_instance_actions = set()
+for _block in re.findall(r'resource "aws_iam_role_policy" "\w+" \{', _iam_tf):
+    _body = tf_block(_iam_tf, _block[:-2])
+    if "role = aws_iam_role.eb_instance_role.name" in _body:
+        for _a in re.findall(r'Action\s*=\s*(\[[^\]]*\]|"[^"]*")', _body):
+            _instance_actions |= set(re.findall(r'"([\w-]+:[\w*]+)"', _a))
+check({"bedrock:InvokeModel", "s3:GetObject", "secretsmanager:GetSecretValue"} <= _instance_actions,
+      f"iam.tf: could not read the EB instance role's actions, found {sorted(_instance_actions)}")
+for env_name in ENVIRONMENTS:
+    for action in sorted(_instance_actions - {"bedrock:Converse", "bedrock:ConverseStream"}):
+        if env_name == "test" and action.startswith("ses:Send"):
+            continue
+        check(any(fnmatchcase(action.lower(), a.lower()) for st in policies[f"boundary-{env_name}"]["Statement"]
+                     if st.get("Effect") == "Allow" for a in as_list(st.get("Action", []))),
+              f"boundary-{env_name}.json: must allow {action}, which iam.tf grants the EB instance role")
 
 
 # --- Edge: DNS records in the shared Route 53 zone, and the web ACL ------------

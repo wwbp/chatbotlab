@@ -9,7 +9,6 @@
         "autoscaling:CreateAutoScalingGroup",
         "cloudformation:CreateStack",
         "cloudfront:CreateDistribution",
-        "cloudfront:CreateDistributionWithTags",
         "ec2:AllocateAddress",
         "ec2:CreateInternetGateway",
         "ec2:CreateLaunchTemplate",
@@ -124,6 +123,34 @@
         "StringEqualsIfExists": {
           "aws:RequestTag/Environment": "test",
           "aws:RequestTag/Project": "<PREFIX>"
+        },
+        "ForAllValues:StringLike": {
+          "aws:TagKeys": [
+            "Environment",
+            "ManagedBy",
+            "Name",
+            "Project",
+            "Purpose",
+            "Tier",
+            "aws:cloudformation:*",
+            "elasticbeanstalk:*"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "TagOnCreateCloudFront",
+      "Effect": "Allow",
+      "Action": "cloudfront:TagResource",
+      "Resource": "arn:aws:cloudfront::<ACCOUNT_ID>:distribution/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Environment": "test",
+          "aws:RequestTag/Project": "<PREFIX>"
+        },
+        "Null": {
+          "aws:ResourceTag/Project": "true",
+          "aws:ResourceTag/Environment": "true"
         },
         "ForAllValues:StringLike": {
           "aws:TagKeys": [
