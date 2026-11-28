@@ -160,6 +160,69 @@ jobs:
           MIGTEST_TARGET_RESTART: docker restart ${{ job.services.target.id }}
         run: cd api && pipenv run pytest chatbot/tests/data_migration -v -rs
 
+  # The user journeys (e2e/README.md) against the local stack in
+  # e2e/compose.yml: MOCK_LLM, so no LLM calls; emails go to the backend log.
+  # Not a required check. Pull requests only: staging.yml and production.yml
+  # call this workflow on push and their deploys need every job here.
+  e2e-journeys:
+    name: E2E journeys
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      E2E_MAIL_LOG_CMD: docker logs chatbotlab-e2e-backend-1
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "18"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      # Throwaway accounts on a throwaway database; masked all the same.
+      - name: Passwords for this run
+        run: |
+          for role in SUPERUSER CONFIG_EDITOR DATA_VIEWER; do
+            password="$(openssl rand -hex 16)"
+            echo "::add-mask::$password"
+            echo "E2E_${role}_PASSWORD=$password" >> "$GITHUB_ENV"
+          done
+
+      - name: Start the backend stack
+        run: docker compose -f e2e/compose.yml up -d --build --wait
+
+      - name: Start the web app
+        run: |
+          cd web && npm ci
+          VITE_PROXY_TARGET=http://localhost:8000 nohup npx vite --port 3000 --strictPort > ../vite.log 2>&1 &
+          timeout 60 sh -c 'until curl -fs http://localhost:3000/ > /dev/null; do sleep 1; done'
+
+      - name: Install Playwright
+        run: |
+          pip install -r e2e/requirements.txt
+          playwright install --with-deps chromium
+
+      - name: Run the journeys
+        run: cd e2e && pytest
+
+      - name: Server logs
+        if: failure()
+        run: |
+          cat vite.log
+          docker compose -f e2e/compose.yml logs --tail 200 backend
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: e2e-traces
+          path: e2e/test-results/
+          retention-days: 7
+
   frontend-lint:
     name: Frontend lint
     runs-on: ubuntu-latest
