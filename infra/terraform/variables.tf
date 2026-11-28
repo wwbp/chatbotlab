@@ -221,3 +221,25 @@ variable "cutover_dns" {
     error_message = "cutover_dns needs domain_name: it moves that name to this stack."
   }
 }
+
+# -----------------------------------------------------------------------
+# Data migration window (migration.tf; docs/deployment/data-migration.rst)
+# -----------------------------------------------------------------------
+
+variable "migration_window" {
+  description = "Only during the cutover: restore the snapshot <prefix>-<environment>-migration-source into this stack's private subnets and define the one-off task that copies it into the database. Off, nothing of it exists."
+  type        = bool
+  default     = false
+}
+
+variable "migration_source_database" {
+  description = "The database name inside the restored snapshot (the old environment's EB-managed RDS uses ebdb)."
+  type        = string
+  default     = "ebdb"
+}
+
+variable "migration_code_ref" {
+  description = "The git ref the migration task downloads scripts/migration/ from. The task refuses scripts that differ from the checkout this stack was applied from, so this only has to name a ref holding the same files."
+  type        = string
+  default     = "main"
+}

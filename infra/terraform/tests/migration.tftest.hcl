@@ -64,6 +64,16 @@ override_resource {
   values          = { id = "sg-source" }
 }
 override_resource {
+  target          = aws_subnet.public
+  override_during = plan
+  values          = { id = "subnet-public" }
+}
+override_resource {
+  target          = aws_security_group.app_instances
+  override_during = plan
+  values          = { id = "sg-app" }
+}
+override_resource {
   target          = aws_security_group.database
   override_during = plan
   values          = { id = "sg-database" }
@@ -171,10 +181,10 @@ run "source_admits_only_the_runner" {
   }
 
   assert {
-    condition = anytrue([
+    condition = toset([
       for rule in aws_security_group.database.ingress :
-      toset(rule.security_groups) == toset(["sg-runner"]) && rule.from_port == 3306 && rule.to_port == 3306
-    ]) && length(aws_security_group.database.ingress) == 2
+      "${rule.from_port}-${rule.to_port}:${join(",", sort(rule.security_groups))}:${length(coalesce(rule.cidr_blocks, []))}"
+    ]) == toset(["3306-3306:sg-app:0", "3306-3306:sg-runner:0"])
     error_message = "In the window the database admits the application instances and the runner, nothing else."
   }
 }
@@ -199,7 +209,7 @@ run "runner_network_is_minimal" {
   assert {
     condition = toset([
       for k, rule in aws_security_group_rule.migration_runner_egress :
-      "${rule.from_port}:${coalesce(rule.source_security_group_id, join(",", rule.cidr_blocks))}"
+      "${rule.from_port}:${contains(["http", "https"], k) ? join(",", rule.cidr_blocks) : rule.source_security_group_id}"
       ]) == toset([
       "3306:sg-database", "3306:sg-source", "443:0.0.0.0/0", "80:0.0.0.0/0",
     ])
