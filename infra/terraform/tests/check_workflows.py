@@ -396,8 +396,47 @@ def triggers_of(text):
 # Environment (and its secrets) or any secret: the pull-request path runs only
 # offline checks (ci.yml, "Terraform test"). A reusable workflow a
 # pull-request workflow calls is held to the same rule.
-def pr_access_problems(name, seen=()):
-    text = all_workflows.get(name, "")
+#
+# One exception, held to its own rules below: ci.yml's "IAM policy check"
+# job assumes <PREFIX>-iam-policy-check, whose only permission is
+# access-analyzer:ValidatePolicy (it sends policy text, reads nothing), and
+# runs only bootstrap/validate.sh, whose only AWS call is validate-policy.
+POLICY_CHECK_JOB = "iam-policy-check"
+POLICY_CHECK_ROLE = 'role=arn:aws:iam::${TF_AWS_ACCOUNT_ID}:role/${TF_PROJECT_PREFIX}-iam-policy-check'
+SKIP_IF = "if: steps.role.outputs.skip != 'true'"
+
+
+def policy_check_job_problems(job):
+    problems = []
+    if not job:
+        return ["missing"]
+    if "\n    name: IAM policy check\n" not in "\n" + job:
+        problems.append("name must be 'IAM policy check'")
+    perms = re.search(r"\n    permissions:\n((?:      .*\n)+)", "\n" + job + "\n")
+    if not perms or sorted(l.strip() for l in perms.group(1).splitlines()) != ["contents: read", "id-token: write"]:
+        problems.append("permissions must be exactly contents: read and id-token: write")
+    if set(re.findall(r"secrets\.(\w+)", job)) != {"TF_AWS_ACCOUNT_ID", "TF_PROJECT_PREFIX"}:
+        problems.append("must read exactly the secrets TF_AWS_ACCOUNT_ID and TF_PROJECT_PREFIX")
+    if re.search(r"^\s+environment:\s*\S", job, re.M) or "secrets: inherit" in job:
+        problems.append("no GitHub Environment, no inherited secrets")
+    if re.findall(r"\brole=\S+", job) != [POLICY_CHECK_ROLE] or "role-to-assume: ${{ steps.role.outputs.role }}" not in job:
+        problems.append(f"must assume exactly {POLICY_CHECK_ROLE.split('=', 1)[1]}")
+    uses = {u.split("@")[0] for u in re.findall(r"uses:\s*(\S+)", job)}
+    if uses != {"actions/checkout", "aws-actions/configure-aws-credentials"}:
+        problems.append(f"may use only actions/checkout and configure-aws-credentials, uses {sorted(uses)}")
+    if re.search(r"(?<![\w$/:-])aws\s+[a-z]", job) or "bash infra/terraform/bootstrap/validate.sh" not in job:
+        problems.append("may call AWS only through bash infra/terraform/bootstrap/validate.sh")
+    if "::warning title=IAM policy check skipped::" not in job or "GITHUB_STEP_SUMMARY" not in job:
+        problems.append("a skip (fork pull request, no secrets) must show a warning and a step summary")
+    if not all(SKIP_IF in st for st in steps_of(job)[1:]):
+        problems.append(f"every step after the first needs '{SKIP_IF}'")
+    return problems
+
+
+def pr_access_problems(name, seen=(), text=None):
+    text = all_workflows.get(name, "") if text is None else text
+    if name == "ci.yml" and POLICY_CHECK_JOB in jobs_of(text):
+        text = text.replace(jobs_of(text)[POLICY_CHECK_JOB], "\n")  # judged by policy_check_job_problems
     problems = []
     if re.search(r"\bid-token:\s*write\b|\bwrite-all\b", text):
         problems.append("id-token: write")
@@ -422,6 +461,28 @@ check("ci.yml" in pr_workflows, "ci.yml must run on pull requests (the offline c
 for name in pr_workflows:
     problems = pr_access_problems(name)
     check(not problems, f"{name}: runs on pull requests, so it must not use {problems}")
+_ci = all_workflows["ci.yml"]
+_policy_check = jobs_of(_ci).get(POLICY_CHECK_JOB, "")
+check(not policy_check_job_problems(_policy_check),
+      f"ci.yml job '{POLICY_CHECK_JOB}': {policy_check_job_problems(_policy_check)}")
+# The rule itself: another job asking for a token, or this job doing more, is refused.
+if _policy_check:
+    _other = "\n  sneaky:\n    runs-on: ubuntu-latest\n    permissions:\n      id-token: write\n    steps:\n      - run: true\n"
+    check(pr_access_problems("ci.yml", text=_ci + _other),
+          "pr_access_problems: a second ci.yml job with id-token: write must be refused")
+    check(pr_access_problems("ci.yml", text=_ci.replace("\n  " + POLICY_CHECK_JOB + ":\n", "\n  renamed:\n")),
+          "pr_access_problems: the policy check under another job name must be refused")
+    for label, mutated in (
+        ("another AWS call", _policy_check + "\n      - " + SKIP_IF + "\n        run: aws s3 ls\n"),
+        ("another secret", _policy_check.replace("secrets.TF_PROJECT_PREFIX", "secrets.GH_PAT", 1)),
+        ("another role", _policy_check.replace("-iam-policy-check", "-terraform-apply-test")),
+        ("a step without the skip guard", _policy_check.replace(SKIP_IF, "if: true", 1)),
+    ):
+        check(policy_check_job_problems(mutated), f"policy_check_job_problems: must refuse {label}")
+for job_name, title in (("backend-lint", "Backend lint"), ("backend-test", "Backend test"), ("frontend-lint", "Frontend lint"),
+                        ("frontend-test", "Frontend test"), ("terraform-test", "Terraform test")):
+    check(f"\n    name: {title}\n" in "\n" + jobs_of(_ci).get(job_name, ""),
+          f"ci.yml: keep the job '{job_name}' named '{title}' (a required check)")
 
 # The pull-request checks of the Terraform code, all offline.
 terraform_test = jobs_of(all_workflows["ci.yml"]).get("terraform-test", "")
