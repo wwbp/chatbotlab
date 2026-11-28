@@ -5,7 +5,10 @@ const MessageBubble = ({ sender, content, avatar }) => (
     {sender !== 'You' && avatar?.image_url && (
       <img src={avatar.image_url} alt="Avatar" className="message-avatar" />
     )}
-    <div className={`message ${sender === 'You' ? 'sent' : 'received'}`}>
+    <div
+      className={`message ${sender === 'You' ? 'sent' : 'received'}`}
+      data-testid={sender === 'You' ? 'message-you' : 'message-bot'}
+    >
       {content}
     </div>
   </div>

@@ -5,6 +5,7 @@ const ChatInput = ({ message, setMessage, handleSubmit }) => (
     <input
       type="text"
       className="message-input"
+      data-testid="chat-input"
       placeholder="Type your message..."
       value={message}
       onChange={e => setMessage(e.target.value)}
@@ -17,7 +18,7 @@ const ChatInput = ({ message, setMessage, handleSubmit }) => (
       onCut={e => e.preventDefault()}
       onContextMenu={e => e.preventDefault()}
     />
-    <button type="submit" className="send-button">
+    <button type="submit" className="send-button" data-testid="chat-send">
       Send
     </button>
   </form>
