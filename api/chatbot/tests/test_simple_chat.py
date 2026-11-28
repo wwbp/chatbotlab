@@ -14,7 +14,7 @@ from chatbot.models import Bot, Conversation, Model, Utterance
 from chatbot.services.runchat import run_chat_round
 
 # Setup Django
-os.environ.setdefault("DJANGO_SETTINGS_MODULE", "generic_chatbot.settings")
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "chatbotlab.settings")
 django.setup()
 
 
@@ -127,7 +127,7 @@ def run_simple_test():
     import django
 
     # Setup Django
-    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "generic_chatbot.settings")
+    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "chatbotlab.settings")
     django.setup()
 
     # Create test instance and run tests

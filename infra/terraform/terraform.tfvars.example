@@ -18,7 +18,7 @@ aws_region = "us-east-1"
 
 # A short name that prefixes every AWS resource I create.
 # Changing this after first deploy would recreate everything, so pick once and keep it.
-project_name = "REPLACE_with_your_resource_prefix"  # must match the TF_PROJECT_PREFIX secret; prefixes every AWS resource
+project_name = "chatbotlab"  # must match the TF_PROJECT_PREFIX secret; prefixes every AWS resource
 
 # -----------------------------------------------------------------------
 # Secrets. The API keys, Django's SECRET_KEY and the survey token are not

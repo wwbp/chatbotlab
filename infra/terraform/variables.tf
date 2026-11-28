@@ -21,7 +21,7 @@ variable "aws_region" {
 }
 
 variable "project_name" {
-  description = "A short identifier prepended to every resource name I create. Changing this after the first deploy forces recreation of all resources, so set it once and leave it. DO NOT change this to match the chatbotlab repository name: it is the prefix on live S3 buckets, the RDS instance, the EB application and the Terraform state bucket, and renaming it would destroy the production database. The repo name lives in var.github_repo instead. Deliberately has no default — the CI workflows pass it via TF_VAR_project_name from the TF_PROJECT_PREFIX secret, and a wrong or empty value here would rename every resource, so I fail loudly instead of guessing."
+  description = "A short identifier prepended to every resource name I create. It is chatbotlab, the project's one name (docs/naming.md), and also becomes the Project tag every resource carries. Once a stack exists, changing it recreates every resource of that stack, the database included, so set it once and leave it. Deliberately has no default — the CI workflows pass it via TF_VAR_project_name from the TF_PROJECT_PREFIX secret, and a wrong or empty value here would rename every resource, so I fail loudly instead of guessing."
   type        = string
 
   validation {
@@ -137,7 +137,7 @@ variable "github_org" {
 }
 
 variable "github_repo" {
-  description = "The GitHub repository name (without the org prefix). I use this alongside github_org to scope OIDC trust to exactly this repo. Note this is the *repository* name, which is deliberately not the same as project_name — the repo was renamed to chatbotlab, while project_name stays humanlike-chatbot because it names live AWS resources."
+  description = "The GitHub repository name (without the org prefix). I use this alongside github_org to scope OIDC trust to exactly this repo. It is the repository name, which happens to equal project_name (chatbotlab); the two are separate variables because OIDC trust must follow the repository even if it is renamed or forked."
   type        = string
   default     = "chatbotlab"
 }

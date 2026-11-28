@@ -316,7 +316,7 @@ The workflow leaves the resources it already created in place. It does not delet
 Make sure you are going to ``/api/admin/`` (not just ``/admin/``). On production, use a superuser from the copied database or one made with ``python manage.py createsuperuser``: there is no boot-created ``admin``. On the test stack, the username is ``admin`` and the password is the test Environment's ``ADMIN_PANEL_PASSWORD``.
 
 **The chatbot URL shows an error after deployment.**
-Application startup takes 5-10 minutes after infrastructure provisioning. Wait a few minutes and refresh. If the error persists, check the **Deploy Humanlike-Bot Client and Server to Production** workflow in the Actions tab.
+Application startup takes 5-10 minutes after infrastructure provisioning. Wait a few minutes and refresh. If the error persists, check the **Deploy ChatbotLab Client and Server to Production** workflow in the Actions tab.
 
 **The GH_PAT token expired and the workflow failed.**
 Generate a new fine-grained token (Step 6), update the ``GH_PAT`` secret in GitHub Settings, and re-run the workflow.

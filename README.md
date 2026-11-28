@@ -116,7 +116,7 @@ Human-like touches (typing delays, message chunking, idle follow-ups) are comput
 api/                Django backend
   chatbot/            models, views, admin, services (chat, moderation, voice, follow-up)
   server/             LLM engine factory (OpenAI / Anthropic / Bedrock)
-  generic_chatbot/    settings, ASGI entrypoint, root URLs
+  chatbotlab/         settings, ASGI entrypoint, root URLs
 web/                React + Vite chat UI
 docs/               Sphinx documentation (published to GitHub Pages)
 infra/terraform/    Terraform for the AWS environment

@@ -4,7 +4,7 @@
 # the application secret <prefix>-<env>/app is created and filled by an
 # administrator (technical reference, "Secrets"; the apply role may only look
 # it up), and the environment gets only the secrets' names, which
-# api/generic_chatbot/aws_secrets.py reads at start.
+# api/chatbotlab/aws_secrets.py reads at start.
 
 mock_provider "aws" {
   mock_data "aws_iam_policy_document" {

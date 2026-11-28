@@ -6,7 +6,7 @@ from urllib.parse import urlparse
 import requests
 from dotenv import load_dotenv
 
-from generic_chatbot import aws_secrets
+from chatbotlab import aws_secrets
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -176,10 +176,10 @@ CSRF_TRUSTED_ORIGINS = [
 if _frontend_url_valid:
     CSRF_TRUSTED_ORIGINS.append(_frontend_url_env)
 
-ROOT_URLCONF = "generic_chatbot.urls"
+ROOT_URLCONF = "chatbotlab.urls"
 
 
-ASGI_APPLICATION = "generic_chatbot.asgi.application"
+ASGI_APPLICATION = "chatbotlab.asgi.application"
 
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 
@@ -222,7 +222,7 @@ TEMPLATES = [
     },
 ]
 
-WSGI_APPLICATION = "generic_chatbot.wsgi.application"
+WSGI_APPLICATION = "chatbotlab.wsgi.application"
 
 
 # Database
@@ -231,7 +231,7 @@ WSGI_APPLICATION = "generic_chatbot.wsgi.application"
 DATABASES = {
     "default": {
         # Django's MySQL backend, re-reading a rotated RDS password (db/base.py).
-        "ENGINE": "generic_chatbot.db",
+        "ENGINE": "chatbotlab.db",
         "NAME": os.getenv("DATABASE_NAME"),
         "USER": os.getenv("DATABASE_USER"),
         "PASSWORD": os.getenv("DATABASE_PASSWORD"),

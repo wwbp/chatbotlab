@@ -19,9 +19,9 @@ import pytest
 import requests
 from botocore.stub import Stubber
 
-from generic_chatbot import aws_secrets
+from chatbotlab import aws_secrets
 
-SETTINGS = Path(__file__).resolve().parents[2] / "generic_chatbot" / "settings.py"
+SETTINGS = Path(__file__).resolve().parents[2] / "chatbotlab" / "settings.py"
 APP_ID = "chatbotlab-production/app"
 DB_ID = "arn:aws:secretsmanager:us-east-1:123456789012:secret:rds!db-1234-AbCdEf"
 APP_VALUES = {
@@ -243,7 +243,7 @@ def test_no_secret_value_is_logged_or_printed(monkeypatch, caplog, capsys):
 def wrapper_with(monkeypatch, outcomes):
     from django.db.backends.mysql import base as mysql
 
-    from generic_chatbot.db import base
+    from chatbotlab.db import base
 
     attempts = []
 

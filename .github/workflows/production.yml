@@ -1,4 +1,4 @@
-name: Deploy Humanlike-Bot Client and Server to Production
+name: Deploy ChatbotLab Client and Server to Production
 
 on:
   push:
@@ -22,7 +22,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
 
   deploy_frontend:
-    name: Deploy Frontend Humanlike-Bot Client to Production
+    name: Deploy ChatbotLab Frontend Client to Production
     runs-on: ubuntu-latest
     needs: [ci]
 
@@ -80,7 +80,7 @@ jobs:
           aws cloudfront create-invalidation --distribution-id ${{ secrets.AWS_PROD_CLOUDFRONT_DISTRIBUTION_ID }} --paths "/*"
 
   deploy_backend:
-    name: Deploy Backend Humanlike-Bot Server to Production
+    name: Deploy ChatbotLab Backend Server to Production
     runs-on: ubuntu-latest
     needs: [ci]
 
