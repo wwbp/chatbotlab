@@ -1925,6 +1925,13 @@ check(
     "backup_retention_period = 0" not in reference and "backups are disabled" not in reference,
     "technical-reference.rst: says backups are disabled, but every stack keeps backup_retention_period days",
 )
+# The account is a member of an AWS Organization: only the management account
+# can activate cost allocation tags.
+naming = (ROOT / "docs" / "naming.md").read_text()
+check(
+    "Cost allocation tags" not in naming or "management account" in naming,
+    "docs/naming.md: cost allocation tags are activated in the Organization's management account, not this member account",
+)
 
 if failures:
     print("\n".join(f"FAIL: {f}" for f in failures))
