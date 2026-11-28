@@ -52,7 +52,8 @@ cd e2e && ../.venv/bin/pytest
 
 `e2e/compose.yml` keeps MySQL and Redis on tmpfs. Each start is a fresh,
 seeded database. The backend runs with `MOCK_LLM=true`, so a chat costs
-nothing. To stop the stack, use `docker compose -f e2e/compose.yml down`.
+nothing. To stop the stack, run `docker compose -f e2e/compose.yml down` in the same
+shell (compose needs the password variables set).
 The stack has no volumes. If you already have an image built from the same
 `api/Pipfile.lock` (for example the dev stack's), you can skip the build:
 `E2E_BACKEND_IMAGE=<image> docker compose -f e2e/compose.yml up -d --no-build --wait`.
