@@ -7,7 +7,8 @@ docs/deployment/data-migration.rst). Commands:
     check            preflight --allow-non-empty-target (reads both sides)
     copy             preflight --require-quiesced, snapshot-check, dump,
                      restore, verify: the whole copy, in one run directory
-    sql ROLE TEXT    run TEXT on the source (read-only session) or the target
+    sql ROLE TEXT    run TEXT on the source (read-only session) or the target;
+                     prints only how many rows it returned, never their contents
 
 Each dbcopy step gets --timeout seconds; then it and its database clients are
 stopped. Only a timeout is retried, up to --retries more times: exit 1 is a
@@ -162,8 +163,9 @@ def sql(args):
         return 2
     finally:
         signal.alarm(0)
-    for row in rows:
-        say("\t".join("NULL" if f is None else f for f in row))
+    # Only the count: the task log (CloudWatch) must never hold row contents,
+    # which can be participant data. Write checks as "returns no rows".
+    say(f"runner: sql returned {len(rows)} row(s)")
     return 0
 
 
