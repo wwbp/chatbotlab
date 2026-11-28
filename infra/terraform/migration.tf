@@ -10,8 +10,9 @@
 #                                   ▼ this stack's database subnets
 #   migration source (MySQL 8.0) ◀──3306── runner (Fargate task) ──3306──▶ database
 #
-# The runner is a one-off ECS Fargate task (image: Debian's python 3.12 with
-# MariaDB's client installed at start, as CI's tests use). It runs
+# The runner is a one-off ECS Fargate task (image: Debian's python 3.12,
+# pinned by digest, with MariaDB's client installed at an exact version at
+# start, the client CI's tests use). It runs
 # scripts/migration/runner.py, which gives every dbcopy step a time limit and
 # retries only timeouts. ECS injects both databases' credentials from their
 # RDS-managed secrets through the execution role; the task has no task role,
@@ -39,11 +40,21 @@ locals {
   migration_name = "${local.name_prefix}-migration-runner"
   # The scripts the task downloads; it refuses any whose SHA-256 is not this
   # checkout's, so a moved ref can only make it fail, never run other code.
-  migration_code_url = "https://raw.githubusercontent.com/${var.github_org}/${var.github_repo}/${var.migration_code_ref}/scripts/migration"
-  migration_script   = <<-EOT
+  # Pinned: this task holds both databases' credentials. The image by digest
+  # (python:3.12-slim-bookworm on 2026-11-28; Debian 12 has MariaDB 10.11, the
+  # client CI's tests use). The client by exact version: when Debian replaces
+  # it (a security update), apt fails and the task exits non-zero before
+  # touching a database; update the version here, re-run the tests, re-apply.
+  # ponytail: runtime install; a prebuilt private ECR image would remove the
+  # Debian dependency from the window.
+  migration_image          = "public.ecr.aws/docker/library/python@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64"
+  migration_mariadb_client = "1:10.11.18-0+deb12u1"
+  migration_code_url       = "https://raw.githubusercontent.com/${var.github_org}/${var.github_repo}/${var.migration_code_ref}/scripts/migration"
+  migration_script         = <<-EOT
     set -eu
+    sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources
     apt-get update -qq
-    apt-get install -y -qq --no-install-recommends mariadb-client >/dev/null
+    apt-get install -y -qq --no-install-recommends mariadb-client=${local.migration_mariadb_client} >/dev/null
     mkdir -p /work && cd /work
     for f in dbcopy.py runner.py; do
       python3 -c 'import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])' "${local.migration_code_url}/$f" "$f"
@@ -79,7 +90,7 @@ resource "aws_security_group" "migration_runner" {
   count = local.migration
 
   name        = "${local.name_prefix}-migration-runner"
-  description = "The migration task: nothing in; out to the two databases and to package and code downloads."
+  description = "The migration task: nothing in; out to the two databases and HTTPS only."
   vpc_id      = aws_vpc.main.id
 
   tags = {
@@ -105,8 +116,9 @@ resource "aws_security_group_rule" "migration_runner_egress" {
   for_each = var.migration_window ? {
     database = { port = 3306, group = aws_security_group.database.id, cidr = [] }
     source   = { port = 3306, group = aws_security_group.migration_source[0].id, cidr = [] }
-    https    = { port = 443, group = "", cidr = ["0.0.0.0/0"] }
-    http     = { port = 80, group = "", cidr = ["0.0.0.0/0"] } # Debian's apt mirrors
+    # The stack has no VPC endpoints: ECS fetches the secrets and ships the
+    # log over HTTPS, as the task fetches Debian's packages and the scripts.
+    https = { port = 443, group = "", cidr = ["0.0.0.0/0"] }
   } : {}
 
   description              = "Migration runner to ${each.key}"
@@ -223,7 +235,7 @@ locals {
       ]
       containerDefinitions = [{
         name        = "runner"
-        image       = "public.ecr.aws/docker/library/python:3.12-slim-bookworm"
+        image       = local.migration_image
         essential   = true
         stopTimeout = 120
         entryPoint  = ["sh", "-c", local.migration_script, "runner"]
