@@ -62,26 +62,33 @@ Do these days before the window. Each one can stop the plan.
 
 5. **Same code on both sides.** Deploy the same git tag to the old and new environments before the window, so starting the new app applies no new migrations to the copy.
 
+6. **The old database runs the default parameter group.** The restored copy gets a ``mysql8.0`` group with no parameters set, which is that default::
+
+      aws rds describe-db-instances --db-instance-identifier <old-db-id> \
+        --query 'DBInstances[0].DBParameterGroups'          # must name default.mysql8.0
+
+   If it names another group, copy its parameters into ``aws_db_parameter_group.migration_source`` (``infra/terraform/migration.tf``) first.
+
 
 The in-AWS runner
 -----------------
 
-With ``migration_window = true`` in ``infra/terraform/environments/<environment>.tfvars``, an apply of the stack (``infra/terraform/migration.tf``) adds, and turning it off again removes:
+With ``migration_window = true`` in ``infra/terraform/environments/<environment>.tfvars``, together with this attempt's ``migration_source_snapshot`` (``<prefix>-<environment>-migration-source-YYYYMMDD-HHMM``, UTC) and ``migration_freeze_time`` (when the old app went offline, step 4, e.g. ``2026-12-01T10:00:00Z``), an apply of the stack (``infra/terraform/migration.tf``) adds, and turning it off again removes:
 
-- ``<prefix>-<environment>-migration-source``: the snapshot of the same name (an administrator makes it, step 5) restored **private and encrypted** into the stack's database subnets, MySQL 8.0 as the old database, no minor upgrade, no backups, deleted without a final snapshot. RDS replaces its master password with one it keeps in Secrets Manager.
-- Its security group, which admits MySQL from the runner's security group only; the runner's group, which admits nothing and reaches only the two databases (3306) and the internet on 80/443 (Debian's packages, the two scripts from GitHub); and a rule letting the runner reach the new database.
+- ``<prefix>-<environment>-migration-source``: that snapshot (an administrator makes it, step 5) restored **private and encrypted** into the stack's database subnets. The plan refuses a snapshot that is not encrypted or was taken before the freeze time, so a retried window can never restore an earlier attempt's snapshot. The new app is held at **0 instances** while the window is open (a running app writes to the database, and its start runs ``migrate``). The restored copy runs MySQL 8.0 as the old database, no minor upgrade, no backups, deleted without a final snapshot. RDS replaces its master password with one it keeps in Secrets Manager.
+- Its security group, which admits MySQL from the runner's security group only; the runner's group, which admits nothing and reaches only the two databases (3306) and the internet on 443 only (the stack has no VPC endpoints: ECS fetches the secrets and ships the log over HTTPS, and the task fetches Debian's packages and the two scripts); and a rule letting the runner reach the new database.
 - The log group ``/aws/elasticbeanstalk/<prefix>-<environment>-migration-runner`` and the task's execution role, which may read exactly the two databases' RDS-managed secrets and write that log group. ECS injects the credentials into the task's environment; they are never in arguments or logs. The task has **no task role**: nothing inside it can call AWS.
 - ``terraform output migration_runner``: the task definition, the network configuration and the log group name.
 
 Terraform does not register or run the task: an administrator does, from that output. The apply roles have no ECS permissions (they would need ``ecs:DescribeTaskDefinition`` on every task definition in the shared account), and no workflow can start a task that reads study data.
 
-The task installs the MariaDB client into Debian's ``python:3.12`` image (the client CI's tests use), downloads ``dbcopy.py`` and ``runner.py`` from GitHub at ``migration_code_ref`` (default ``main``), and **refuses to run (exit 2) unless both match the SHA-256 of the checkout the stack was applied from**. Its disk (100 GiB) holds ``dump.sql`` and disappears with the task; the runner prints ``run.log`` and the reports into the task's log instead. ``runner.py`` commands:
+The task installs the MariaDB client, at a pinned version and over HTTPS, into Debian's ``python:3.12`` image pinned by digest (the client CI's tests use), downloads ``dbcopy.py`` and ``runner.py`` from GitHub at ``migration_code_ref`` (default ``main``), and **refuses to run (exit 2) unless both match the SHA-256 of the checkout the stack was applied from**. Its disk (100 GiB) holds ``dump.sql`` and disappears with the task; the runner prints ``run.log`` and the reports into the task's log instead. ``runner.py`` commands:
 
 - ``check``: ``preflight --allow-non-empty-target`` (reads both sides).
 - ``copy``: ``preflight --require-quiesced``, ``snapshot-check``, ``dump``, ``restore``, ``verify``, in one run directory.
 - ``sql source|target "<SQL>"``: one SQL text, read-only on the source; it prints **only how many rows came back**, never their contents (the log is CloudWatch's), so write checks as "returns no rows".
 
-Every step gets ``--timeout`` seconds (default 3600); then it and its database clients are stopped. **Only a timeout is retried**, up to ``--retries`` more times (default 2): exit ``1`` is a finding (``verify``'s ``1`` is a real difference) and ``2`` a refusal, so neither is ever repeated. Before a restore is retried, ``reset-target`` empties the partial load (it refuses unless that is safe). The task's exit code is the runner's: ``0`` everything passed; ``1`` or ``2`` as dbcopy's, of the first step that did not succeed; ``124`` a step still timed out on its last attempt. The log ends with ``RUNNER OK`` or ``RUNNER FAILED``. **Anything but 0 means stop.**
+Every step gets ``--timeout`` seconds (default 3600); then it and its database clients are stopped. **Only a timeout is retried**, up to ``--retries`` more times (default 2): exit ``1`` is a finding (``verify``'s ``1`` is a real difference) and ``2`` a refusal, so neither is ever repeated. Before a restore is retried, ``reset-target`` empties the partial load (it refuses unless that is safe). The task's exit code is the runner's: ``0`` everything passed; ``1`` or ``2`` as dbcopy's, of the first step that did not succeed; ``124`` a step still timed out on its last attempt. The log ends with ``RUNNER OK`` or ``RUNNER FAILED``. Before the runner starts, the task's own script can fail too: ``100`` is apt (for example, Debian replaced the pinned client: update the pin in ``migration.tf``), ``2`` a script whose SHA-256 does not match. **Anything but exactly 0 means stop.**
 
 Set up once in the window (after step 5's apply), as an administrator, in ``infra/terraform`` initialised with the environment's state (README)::
 
@@ -92,30 +99,36 @@ Set up once in the window (after step 5's apply), as an administrator, in ``infr
    TD=$(aws ecs register-task-definition --cli-input-json "$(jq -r .task_definition runner.json)" \
           --query taskDefinition.taskDefinitionArn --output text)
 
-   # run <runner arguments>: start the task, wait for it, print how it ended.
+   # run <runner arguments>: start the task, wait for it (up to 12 hours),
+   # print how it ended; succeeds only if the task exited with exactly 0.
    run() {
      T=$(aws ecs run-task --cluster $P-migration --launch-type FARGATE --task-definition "$TD" \
            --network-configuration "$(jq -r .network_configuration runner.json)" \
            --overrides "$(jq -nc '{containerOverrides: [{name: "runner", command: $ARGS.positional}]}' --args "$@")" \
            --query 'tasks[0].taskArn' --output text)
-     echo "task $T"
-     until aws ecs wait tasks-stopped --cluster $P-migration --tasks "$T"; do :; done   # the waiter gives up every 10 minutes
+     case "$T" in arn:aws:ecs:*) echo "task $T" ;; *) echo "NOT STARTED: $T"; return 1 ;; esac
+     for i in $(seq 1 72); do   # each wait gives up after 10 minutes
+       aws ecs wait tasks-stopped --cluster $P-migration --tasks "$T" 2>/dev/null && break
+     done
      aws ecs describe-tasks --cluster $P-migration --tasks "$T" \
-       --query 'tasks[0].[stopCode,stoppedReason,containers[0].exitCode]' --output text
+       --query 'tasks[0].[lastStatus,stopCode,stoppedReason,containers[0].exitCode]' --output text
+     code=$(aws ecs describe-tasks --cluster $P-migration --tasks "$T" \
+              --query 'tasks[0].containers[0].exitCode' --output text)
+     [ "$code" = "0" ] && echo "RUN OK" || { echo "RUN FAILED: exit code $code"; return 1; }
    }
 
    aws logs tail "$(jq -r .log_group runner.json)" --follow      # in a second terminal
 
-The last line ``run`` prints must end in ``0``. A missing exit code (``None``, with a ``stopCode`` such as ``TaskFailedToStart``) means the task never ran: stop and read ``stoppedReason``. Closing the terminal does not stop the task; ``aws ecs stop-task`` does (the runner then stops its step and exits 2).
+``run`` must print ``RUN OK``. ``RUN FAILED: exit code None`` (with a ``stopCode`` such as ``TaskFailedToStart``) means the task never ran: read ``stoppedReason``. If the task is still ``RUNNING`` after 12 hours, ``run`` reports failure but the task goes on: wait again with ``aws ecs wait tasks-stopped``, or stop it. Closing the terminal does not stop the task; ``aws ecs stop-task`` does (the runner then stops its step and exits 2).
 
-After the window (step 12), keep the record and remove the rest::
+When the copy is proven (step 10), keep the record and remove the task::
 
    aws logs tail "$(jq -r .log_group runner.json)" --since 7d > migration-runs/$P-runner.log
    aws ecs deregister-task-definition --task-definition "$TD"
    aws ecs delete-task-definitions --task-definitions "$TD"
    aws ecs delete-cluster --cluster $P-migration
 
-then merge ``migration_window = false`` and apply with ``allow_destroy`` (it deletes the restored source, the log group, the role and the security groups), and delete the snapshot copy ``$P-migration-source`` (keep the original, step 14).
+then merge ``migration_window = false`` and apply with ``allow_destroy`` (it deletes the restored source, the log group, the role and the security groups, and lets the new app start again), and delete this attempt's snapshot copy ``aws rds delete-db-snapshot --db-snapshot-identifier $SRC`` (keep the original, step 14).
 
 Accounts and grants
 ~~~~~~~~~~~~~~~~~~~
@@ -169,16 +182,19 @@ The rehearsal runs the same in-AWS procedure on the test stack, from a snapshot 
 .. code-block:: bash
 
    P=<prefix>-test
-   SNAP=rehearsal-snap-$(date -u +%Y%m%d-%H%M)
+   FREEZE=$(date -u +%Y-%m-%dT%H:%M:%SZ)       # migration_freeze_time (nothing is frozen in a rehearsal)
+   STAMP=$(date -u +%Y%m%d-%H%M)
+   SNAP=rehearsal-snap-$STAMP
+   SRC=$P-migration-source-$STAMP               # migration_source_snapshot
    aws rds create-db-snapshot --db-instance-identifier <old-db-id> --db-snapshot-identifier $SNAP
    aws rds wait db-snapshot-available --db-snapshot-identifier $SNAP
    # A restore keeps the snapshot's encryption and cannot add it: restore from
    # an encrypted copy (for an already encrypted snapshot the copy is harmless).
    aws rds copy-db-snapshot --source-db-snapshot-identifier $SNAP \
-     --target-db-snapshot-identifier $P-migration-source --kms-key-id alias/aws/rds
-   aws rds wait db-snapshot-available --db-snapshot-identifier $P-migration-source
+     --target-db-snapshot-identifier $SRC --kms-key-id alias/aws/rds
+   aws rds wait db-snapshot-available --db-snapshot-identifier $SRC
 
-Then merge ``migration_window = true`` for ``test``, apply (Deploy Infrastructure, ``test``), and continue with `The in-AWS runner`_ and steps 6 to 10. Afterwards follow step 13.
+Then merge ``migration_window = true``, ``migration_source_snapshot = "$SRC"`` and ``migration_freeze_time = "$FREEZE"`` (the values) for ``test``, apply (Deploy Infrastructure, ``test``), and continue with `The in-AWS runner`_ and steps 6 to 10. Afterwards follow step 13.
 
 Procedure
 ---------
@@ -246,16 +262,19 @@ Steps 1 to 3 are preparation and can be done ahead of time. The window (app offl
 
    *Gate:* do not continue unless it returns no rows. Django's foreign keys reference primary keys, so any row is a hand-made constraint: fix it on the source (or in a migration) first.
 
-   Also open, reviewed but not merged, a pull request that sets ``migration_window = true`` in ``environments/production.tfvars`` (step 5), and one that sets it back to ``false`` (step 12).
+   Also open, reviewed but not merged, a pull request that sets ``migration_window = true`` in ``environments/production.tfvars`` with ``migration_source_snapshot`` and ``migration_freeze_time`` left as placeholders (filled in at step 5), and one that sets the window back to ``false`` (step 10).
 
-4. **Take the old app offline. The window starts.** Announce it first. Scale the old environment to 0 instances (Elastic Beanstalk console: Configuration, Capacity, min 0 and max 0); the copy needs no instance of it. With no instance, nothing can connect to the old database: its security group admits only the old app servers' group (closed to the internet since 2026-11-28). Prove both::
+4. **Take the old app offline. The window starts.** Announce it first. Scale the old environment to 0 instances (Elastic Beanstalk console: Configuration, Capacity, min 0 and max 0); the copy needs no instance of it. With no instance, nothing can connect to the old database: its security group admits only the old app servers' group (closed to the internet since 2026-11-28). Prove it for **every** security group of the old database::
 
+      FREEZE=$(date -u +%Y-%m-%dT%H:%M:%SZ)       # migration_freeze_time
+      DBSGS=$(aws rds describe-db-instances --db-instance-identifier <old-db-id> \
+                --query 'DBInstances[0].VpcSecurityGroups[].VpcSecurityGroupId' --output text)
+      aws ec2 describe-security-groups --group-ids $DBSGS \
+        --query 'SecurityGroups[].IpPermissions[]'              # only <old-app-sg> references, no CIDR range or prefix list
       aws ec2 describe-network-interfaces --filters Name=group-id,Values=<old-app-sg> \
-        --query 'length(NetworkInterfaces)'                     # must print 0
-      aws ec2 describe-security-groups --group-ids <old-db-sg> \
-        --query 'SecurityGroups[0].IpPermissions'               # only <old-app-sg>, no CIDR range
+        --query 'length(NetworkInterfaces)'                     # must print 0, for each group the rules reference
 
-   *Gate:* do not continue unless ``scripts/smoke.sh <old URL>`` now **fails** and both checks hold. Note the time.
+   *Gate:* do not continue unless ``scripts/smoke.sh <old URL>`` now **fails** and the checks hold. Keep ``$FREEZE``.
 
    *Rollback:* scale the old environment back up. Nothing else has changed.
 
@@ -263,35 +282,44 @@ Steps 1 to 3 are preparation and can be done ahead of time. The window (app offl
 
       aws cloudwatch get-metric-statistics --namespace AWS/RDS --metric-name DatabaseConnections \
         --dimensions Name=DBInstanceIdentifier,Value=<old-db-id> --period 60 --statistics Maximum \
-        --start-time <step 4 time, UTC> --end-time $(date -u +%FT%TZ) --query 'max(Datapoints[].Maximum)'
+        --start-time $FREEZE --end-time $(date -u +%FT%TZ) --query 'max(Datapoints[].Maximum)'
 
    Then, as an administrator (the apply roles are denied the old database)::
 
       P=<prefix>-production
-      SNAP=pre-migration-production-$(date -u +%Y%m%d-%H%M)
+      STAMP=$(date -u +%Y%m%d-%H%M)
+      SNAP=pre-migration-production-$STAMP
+      SRC=$P-migration-source-$STAMP               # migration_source_snapshot: new for every attempt
       aws rds create-db-snapshot --db-instance-identifier <old-db-id> --db-snapshot-identifier $SNAP
       aws rds wait db-snapshot-available --db-snapshot-identifier $SNAP
       # The copy the stack restores, encrypted (a restore keeps the snapshot's
-      # encryption and cannot add it), under the name migration.tf expects.
+      # encryption and cannot add it).
       aws rds copy-db-snapshot --source-db-snapshot-identifier $SNAP \
-        --target-db-snapshot-identifier $P-migration-source --kms-key-id alias/aws/rds
-      aws rds wait db-snapshot-available --db-snapshot-identifier $P-migration-source
+        --target-db-snapshot-identifier $SRC --kms-key-id alias/aws/rds
+      aws rds wait db-snapshot-available --db-snapshot-identifier $SRC
 
-   Merge the ``migration_window = true`` pull request and run Deploy Infrastructure (``production``, ``apply``). It restores ``$P-migration-source`` privately into the stack and adds the runner (`The in-AWS runner`_); expect 15 to 30 minutes. Then set up the runner (``runner.json``, the cluster, ``TD``, ``run``) as that section shows, and check that it reaches both databases::
+   Put ``migration_source_snapshot = "<$SRC>"`` and ``migration_freeze_time = "<$FREEZE>"`` (the values) into the ``migration_window = true`` pull request, merge it and run Deploy Infrastructure (``production``, ``apply``). The plan refuses a snapshot that is unencrypted or older than the freeze. The apply restores ``$SRC`` privately into the stack and adds the runner (`The in-AWS runner`_); expect 15 to 30 minutes. Then set up the runner (``runner.json``, the cluster, ``TD``, ``run``) as that section shows, and check that it reaches both databases::
 
       run check
 
-   *Gate:* do not continue unless the metric printed 0 (or ``None``: no datapoint, no connection), the apply succeeded and ``run check`` ended in exit code ``0``. ``$SNAP`` is the rollback copy and has now been restored and read: keep it (step 14). ``copy`` records ``$P-migration-source`` with ``snapshot-check``; ``dump`` refuses without it.
+   *Gate:* do not continue unless the metric printed 0 (or ``None``: no datapoint, no connection), the apply succeeded and ``run`` printed ``RUN OK``. ``$SNAP`` is the rollback copy and has now been restored and read: keep it (step 14). ``copy`` records ``$SRC`` with ``snapshot-check``; ``dump`` refuses without it.
 
-   *Rollback:* as step 4. Keep the snapshot.
+   *Rollback:* see `Rollback at a glance`_ (close the window, delete ``$SRC``). Keep ``$SNAP``.
 
-6. **Empty the new database.** It holds only what the new app created on first boot. Look at the target row counts in the ``check`` report (``preflight-report.json``, ``target.tables``, in the task's log): conversations, utterances, keystrokes and survey responses must be 0, or be test data you recognise. ``MIG_TARGET_HOST`` in ``runner.json``'s task definition must be the new database's endpoint (``<prefix>-production-database``). Then::
+6. **Empty the new database.** It holds only what the new app created on first boot. Look at the target row counts in the ``check`` report (``preflight-report.json``, ``target.tables``, in the task's log): conversations, utterances, keystrokes and survey responses must be 0, or be test data you recognise. ``MIG_TARGET_HOST`` in ``runner.json``'s task definition must be the new database's endpoint (``<prefix>-production-database``). The new app must be down (the window holds it at 0 instances)::
+
+      aws ec2 describe-network-interfaces \
+        --filters Name=group-id,Values=$(aws ec2 describe-security-groups --filters Name=group-name,Values=$P-app-instances \
+                                          --query 'SecurityGroups[0].GroupId' --output text) \
+        --query 'length(NetworkInterfaces)'                     # must print 0
+
+   Then::
 
       run sql target "DROP DATABASE chatbot_db; CREATE DATABASE chatbot_db"
 
    This is deliberately a manual step: the tool only ever empties a database it loaded itself.
 
-   *Gate:* do not continue unless you confirmed the endpoint is the new one and ``run`` ended in ``0``.
+   *Gate:* do not continue unless the new app has no network interface, you confirmed the endpoint is the new one, and ``run`` printed ``RUN OK``.
 
 7. **Copy and prove it: preflight, dump, restore, verify.** One task, one run directory (``dump.sql`` lives on the task's disk and dies with it). Set ``--timeout`` per step from the rehearsal's timings, with room (at least three times the slowest step)::
 
@@ -299,11 +327,11 @@ Steps 1 to 3 are preparation and can be done ahead of time. The window (app offl
 
    ``preflight --require-quiesced`` must pass (``source_quiesced`` failing means something reaches the restored copy: stop and find it). ``dump`` writes ``dump.sql`` and its SHA-256, and prints each object's ``DEFINER``. It refuses ``ENABLE``\ d events (disable them on the source; re-enable after cutover), sequences and system-versioned tables, and ``FLOAT`` values its 6-digit text rendering would change (convert those columns to ``DOUBLE`` on the source first). ``restore`` re-checks that checksum on the bytes it feeds the client, refuses a target that is not empty, never replaces an existing table, fails on any server warning, and sets the target database's default collation to the source's. A step that outlasts its limit is stopped and run again (a restore after ``reset-target``); ``verify`` finding a difference is never repeated.
 
-   *Gate:* do not continue unless the log shows ``verify`` printing ``IDENTICAL`` and ``RUNNER OK: copy``, and ``run`` ended in ``0``. A difference is named by table and key in the log (``verify-report.json``). Exit ``124`` means a step timed out on every attempt: find why in the log before running ``copy`` again; if a restore was left behind, empty the target as in step 6 first.
+   *Gate:* do not continue unless the log shows ``verify`` printing ``IDENTICAL`` and ``RUNNER OK: copy``, and ``run`` printed ``RUN OK``. A difference is named by table and key in the log (``verify-report.json``). Exit ``124`` means a step timed out on every attempt: find why in the log before running ``copy`` again; if a restore was left behind, empty the target as in step 6 first.
 
-   *Rollback:* as step 4. The new database can simply be left.
+   *Rollback:* see `Rollback at a glance`_. The new database can simply be left.
 
-8. **Record the run.** Keep the task's log with the migration record (`The in-AWS runner`_, "After the window"): it holds ``run.log`` and every report. Nothing else is kept: ``dump.sql`` is gone with the task.
+8. **Record the run.** Keep the task's log with the migration record (`The in-AWS runner`_, at step 10): it holds ``run.log`` and every report. Nothing else is kept: ``dump.sql`` is gone with the task.
 
 9. **Copy the uploaded files, under the same keys.** Skip ``uploads/``: it holds participants' raw photos, which the app deletes once their avatar is made and the new bucket expires after 1 day (S3 runs expiry asynchronously and rounds to the next midnight UTC, so 24 to 48 hours in practice). Production's old bucket has the same rule; the staging bucket ``dev.bot-avatar.wwbp.org`` has none and still holds old photos there. Copying them would only carry them over. ::
 
@@ -326,11 +354,11 @@ Steps 1 to 3 are preparation and can be done ahead of time. The window (app offl
 
    *Gate:* do not continue unless ``diff`` prints ``SAME`` (same keys, count, sizes and checksums), or every differing line is a multipart ETag whose SHA-256 matched; and ``diff missing-old missing-new`` prints nothing.
 
-10. **Start the new app.** Set the new environment back to 1 or more instances. It already has the live ``SECRET_KEY`` (copied in step 2), so staff sessions stay valid. From this moment the new database changes (the app records logins and sessions), so ``verify`` will no longer print ``IDENTICAL``: that is why it comes first.
+10. **Close the window; the new app starts.** Save the task's log, remove the task definition and cluster, merge the ``migration_window = false`` pull request and apply with ``allow_destroy``, then delete ``$SRC`` (`The in-AWS runner`_, "When the copy is proven"). The apply deletes the restored copy and the runner's role, log group and security groups, and puts the new environment back to 1 or more instances (the window held it at 0). Keep ``$SNAP``. The new app already has the live ``SECRET_KEY`` (copied in step 2), so staff sessions stay valid. From this moment the new database changes (the app records logins and sessions), so ``verify`` will no longer print ``IDENTICAL``: that is why it comes first.
 
     *Gate:* do not continue unless ``scripts/smoke.sh <new stack URL>`` passes, and you can log in to the admin with an existing account and open a known conversation with its full transcript.
 
-    *Rollback:* scale the new environment to 0, then as step 4.
+    *Rollback:* scale the new environment to 0 (console), then scale the old environment back up.
 
 11. **Switch.** Point the public name (``dev.bot.wwbp.org``, later ``bot.wwbp.org``) at the new stack. Leave the old environment blocked, not terminated.
 
@@ -381,11 +409,9 @@ Steps 1 to 3 are preparation and can be done ahead of time. The window (app offl
 
     *Gate:* smoke test passes on the public name; one test conversation works end to end and appears in the admin.
 
-    Then close the migration window: save the task's log and remove the task definition and cluster (`The in-AWS runner`_, "After the window"), merge the ``migration_window = false`` pull request and apply with ``allow_destroy`` (it deletes the restored copy and the runner's role, log group and security groups), and delete the snapshot copy: ``aws rds delete-db-snapshot --db-snapshot-identifier $P-migration-source``. Keep ``$SNAP``.
+13. **Rehearsal before production.** Production is not touched until the test-stack rehearsal completed with every gate met and the timings recorded (each step's duration is in the task's log; they set production's ``--timeout``). Save the task's log and remove the task definition and cluster (`The in-AWS runner`_, "When the copy is proven"); the restored copy is in the test stack's state and goes with it. Delete the rehearsal's snapshots by hand::
 
-13. **Rehearsal before production.** Production is not touched until the test-stack rehearsal completed with every gate met and the timings recorded (each step's duration is in the task's log; they set production's ``--timeout``). Save the task's log and remove the task definition and cluster (`The in-AWS runner`_, "After the window"); the restored copy is in the test stack's state and goes with it. Delete the rehearsal's snapshots by hand::
-
-       aws rds delete-db-snapshot --db-snapshot-identifier $P-migration-source
+       aws rds delete-db-snapshot --db-snapshot-identifier $SRC
        aws rds delete-db-snapshot --db-snapshot-identifier $SNAP
 
     Then destroy the test stack (Destroy Infrastructure, environment ``test``), set ``migration_window = false`` in ``environments/test.tfvars`` again and set the ``test`` Environment's deployment branches back to ``main`` and ``test/*``. Keep production's own step 5 snapshot; delete only the rehearsal's.
@@ -409,8 +435,10 @@ Rollback at a glance
      - Rollback
    * - Before step 4
      - Nothing to undo.
-   * - Steps 4 to 10
+   * - Step 4
      - Scale the old environment back up. The old database was never written to.
+   * - Steps 5 to 10
+     - Stop a running task (``aws ecs stop-task``), remove the task definition and cluster, merge ``migration_window = false`` and apply with ``allow_destroy``, and delete this attempt's snapshot copy (``aws rds delete-db-snapshot --db-snapshot-identifier $SRC``). Then scale the old environment back up. A new attempt starts again at step 4, with a new freeze time and a new snapshot: the plan refuses an older one. The old database was never written to; the new app, started by closing the window, writes only to the new database, which step 6 empties next time.
    * - After step 11, no participant data yet
      - Point the name back; unblock the old environment.
    * - After step 11, with new participant data

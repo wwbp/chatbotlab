@@ -896,12 +896,15 @@ Not yet done. Suggested baseline before any load test:
 ## Migration window
 
 `migration_window = true` (default `false`) adds what the cutover copy needs
-inside AWS (`migration.tf`): the snapshot `<prefix>-<env>-migration-source`
-restored privately into the database subnets, security groups that let only
+inside AWS (`migration.tf`): this attempt's snapshot
+(`migration_source_snapshot`, `<prefix>-<env>-migration-source-YYYYMMDD-HHMM`;
+the plan refuses one that is unencrypted or older than
+`migration_freeze_time`) restored privately into the database subnets, security groups that let only
 the copy task reach it, a log group, and an ECS execution role that reads
 exactly the two databases' RDS-managed secrets. The task definition is an
 output; an administrator registers and runs it (runbook, "The in-AWS
-runner"). Everything is named in the apply roles' existing scope, so it needs
+runner"). While the window is open the Elastic Beanstalk environment is held
+at 0 instances. Everything is named in the apply roles' existing scope, so it needs
 **no IAM change and no bootstrap re-apply**.
 
 Known limits:
@@ -920,6 +923,11 @@ Known limits:
 - The task's log is CloudWatch. The runner prints no query rows, dbcopy hashes
   non-integer keys, but a database server's own error text (a duplicate-key
   message during a restore) can quote a value.
+- While the window is open, a principal in the shared account with broad
+  `iam:PassRole` and `ecs:RunTask` could run a task with the runner's
+  execution role and so read both databases' master secrets. Such a principal
+  is an administrator in practice; the role exists only for the window, so
+  keep the window short and close it as soon as the copy is proven.
 - `manage_master_user_password` on a snapshot restore is applied by the
   provider after the restore; the test-stack rehearsal is the first real
   proof of it (the offline tests mock AWS).
