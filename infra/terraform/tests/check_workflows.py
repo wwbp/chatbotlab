@@ -1758,6 +1758,12 @@ check("s/<ACCOUNT_ID>/" not in _readme and "create-policy" not in _readme and "a
 for needle in ("bootstrap.tfvars", "terraform -chdir=bootstrap init -backend-config=", "terraform -chdir=bootstrap plan",
                "terraform -chdir=bootstrap apply", "terraform -chdir=bootstrap import", "-migrate-state"):
     check(needle in _setup, f"README.md: the one-time setup must show `{needle}`")
+# Access Analyzer before every plan: CreatePolicy rejected four policies of
+# the first apply, and accepted two that grant less than they say.
+_validate_at = _setup.find("bash bootstrap/validate.sh bootstrap/bootstrap.tfvars")
+check(0 <= _validate_at < _setup.find("terraform -chdir=bootstrap plan"),
+      "README.md: the one-time setup must run `bash bootstrap/validate.sh bootstrap/bootstrap.tfvars` before planning")
+check("iam-policy-check" in _setup, "README.md: the one-time setup must name the <PREFIX>-iam-policy-check role")
 # After moving the first run's local state into the bucket, the local copy is
 # a stale second state: it goes.
 check(_setup.find("-migrate-state") < _setup.find("rm bootstrap/terraform.tfstate"),
