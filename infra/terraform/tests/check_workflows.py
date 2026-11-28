@@ -827,7 +827,8 @@ TAG_SCOPED_SERVICES = {"ec2", "autoscaling", "elasticloadbalancing", "cloudforma
 UNTAGGABLE_ACTIONS = {"cloudwatch:PutMetricData"}
 # Actions an aws:ResourceTag condition does not apply to (no resource type),
 # found in a tag-conditioned statement once (Access Analyzer).
-NO_RESOURCE_TAG = {"ec2:DescribeLaunchTemplateVersions"}
+# DescribeLaunchConfigurations returns user data too, and also has no resource.
+NO_RESOURCE_TAG = {"ec2:DescribeLaunchTemplateVersions", "autoscaling:DescribeLaunchConfigurations"}
 # The name sets each role must be denied: the other environment, and the
 # retired staging names (a stack built under them may still exist in the
 # account until someone destroys it).
@@ -1541,10 +1542,10 @@ for name, policy in policies.items():
                   for st in policy["Statement"]),
               f"{fname}.json: must deny ec2:DescribeInstanceAttribute unless tagged Environment={environment}")
         check(any(st.get("Effect") == "Deny" and as_list(st.get("Resource")) == ["*"]
-                  and as_list(st.get("Action")) == ["ec2:DescribeLaunchTemplateVersions"]
+                  and sorted(as_list(st.get("Action"))) == sorted(NO_RESOURCE_TAG)
                   and st.get("Condition") == {"Bool": {"aws:ViaAWSService": "false"}}
                   for st in policy["Statement"]),
-              f"{fname}.json: must deny its own ec2:DescribeLaunchTemplateVersions calls (Bool aws:ViaAWSService = false)")
+              f"{fname}.json: must deny its own {sorted(NO_RESOURCE_TAG)} calls (Bool aws:ViaAWSService = false)")
         for st in policy["Statement"]:
             keys = {k for entries in st.get("Condition", {}).values() for k in entries}
             untaggable = set(as_list(st.get("Action", []))) & NO_RESOURCE_TAG
