@@ -382,3 +382,34 @@ run "window_names_and_tags_fit_the_apply_role_scope" {
     error_message = "Every migration resource is named <project>-<environment>-* (the log group under /aws/elasticbeanstalk/), which the apply role and the boundary already cover."
   }
 }
+
+# A running app writes to the database it is attached to (and its entrypoint
+# runs `migrate`): while the window is open, the stack keeps it at 0
+# instances, so an apply in the window cannot start it mid-copy.
+run "window_keeps_the_new_app_at_zero_instances" {
+  command = plan
+
+  variables {
+    migration_window = true
+  }
+
+  assert {
+    condition = toset([
+      for s in aws_elastic_beanstalk_environment.chatbot_api.setting :
+      "${s.name}=${s.value}" if s.namespace == "aws:autoscaling:asg"
+    ]) == toset(["MinSize=0", "MaxSize=0"])
+    error_message = "With migration_window = true the environment's Auto Scaling group must be MinSize 0, MaxSize 0."
+  }
+}
+
+run "window_closed_runs_the_app" {
+  command = plan
+
+  assert {
+    condition = toset([
+      for s in aws_elastic_beanstalk_environment.chatbot_api.setting :
+      "${s.name}=${s.value}" if s.namespace == "aws:autoscaling:asg"
+    ]) == toset(["MinSize=1", "MaxSize=1"])
+    error_message = "Outside the window the environment runs 1 to eb_max_instances instances."
+  }
+}
