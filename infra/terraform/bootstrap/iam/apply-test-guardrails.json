@@ -166,7 +166,10 @@
     {
       "Sid": "DenyOwnLaunchTemplateDataReads",
       "Effect": "Deny",
-      "Action": "ec2:DescribeLaunchTemplateVersions",
+      "Action": [
+        "autoscaling:DescribeLaunchConfigurations",
+        "ec2:DescribeLaunchTemplateVersions"
+      ],
       "Resource": "*",
       "Condition": {
         "Bool": {
