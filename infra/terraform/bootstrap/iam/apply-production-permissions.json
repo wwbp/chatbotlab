@@ -11,17 +11,6 @@
       "Resource": "arn:aws:s3:::<PREFIX>-tfstate-<ACCOUNT_ID>"
     },
     {
-      "Sid": "CreateStateBucketOnFirstApply",
-      "Effect": "Allow",
-      "Action": [
-        "s3:CreateBucket",
-        "s3:PutBucketPublicAccessBlock",
-        "s3:PutBucketVersioning",
-        "s3:PutEncryptionConfiguration"
-      ],
-      "Resource": "arn:aws:s3:::<PREFIX>-tfstate-<ACCOUNT_ID>"
-    },
-    {
       "Sid": "ReadWriteOwnStateAndLock",
       "Effect": "Allow",
       "Action": [
