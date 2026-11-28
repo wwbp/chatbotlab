@@ -1215,8 +1215,29 @@ for label, arn, ok in (
 ):
     check((arn_problem(arn) is None) == ok, f"arn_problem: fixture '{label}' should be {'accepted' if ok else 'refused'}")
 
+# Not IAM actions (Access Analyzer INVALID_ACTION). CreatePolicy accepts them
+# and they grant nothing: CreateDistributionWithTags is authorised as
+# CreateDistribution plus TagResource, Converse as InvokeModel.
+NOT_ACTIONS = {"bedrock:Converse*", "cloudfront:CreateDistributionWithTags"}
+# The service-linked roles the stack's services create on first use, each
+# only for its own service: Auto Scaling and load balancing (Elastic
+# Beanstalk's environment), Elastic Beanstalk, RDS, ElastiCache.
+SLR_SERVICES = {"autoscaling.amazonaws.com", "elasticbeanstalk.amazonaws.com",
+                "elasticloadbalancing.amazonaws.com", "rds.amazonaws.com", "elasticache.amazonaws.com"}
+
 for path in sorted(IAM.glob("*.json")) if IAM.exists() else []:
     for i, st in enumerate(as_list(json.loads(path.read_text())["Statement"])):
+        actions = as_list(st.get("Action", []))
+        check(not set(actions) & NOT_ACTIONS,
+              f"bootstrap/iam/{path.name}: Statement {i}: {sorted(set(actions) & NOT_ACTIONS)} are not IAM actions")
+        if st.get("Effect") == "Allow" and any(fnmatchcase("iam:CreateServiceLinkedRole".lower(), a.lower()) for a in actions):
+            check(
+                actions == ["iam:CreateServiceLinkedRole"]
+                and sorted(as_list(st.get("Resource"))) == sorted(f"arn:aws:iam::<ACCOUNT_ID>:role/aws-service-role/{s}/*" for s in SLR_SERVICES)
+                and st.get("Condition") == {"StringEquals": {"iam:AWSServiceName": sorted(SLR_SERVICES)}},
+                f"bootstrap/iam/{path.name}: Statement {i}: iam:CreateServiceLinkedRole alone, on "
+                f"role/aws-service-role/<service>/* and with iam:AWSServiceName, for exactly {sorted(SLR_SERVICES)}",
+            )
         arns = [r for key in ("Resource", "NotResource") for r in as_list(st.get(key, []))]
         arns += as_list(st.get("Principal", {}).get("Federated", [])) if isinstance(st.get("Principal"), dict) else []
         for arn in arns:
