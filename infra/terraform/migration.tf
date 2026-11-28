@@ -174,7 +174,8 @@ resource "aws_db_instance" "migration_source" {
       error_message = "The migration snapshot is not encrypted: restore from an encrypted copy (copy-db-snapshot --kms-key-id alias/aws/rds)."
     }
     precondition {
-      condition     = timecmp(data.aws_db_snapshot.migration_source[0].snapshot_create_time, var.migration_freeze_time) > 0
+      condition = timecmp(data.aws_db_snapshot.migration_source[0].original_snapshot_create_time, var.migration_freeze_time) > 0
+      # The original's time: a copy (copy-db-snapshot) gets its own.
       error_message = "The migration snapshot was taken before migration_freeze_time (the old app went offline): it can miss writes. Take a new snapshot for this attempt."
     }
   }
