@@ -1,6 +1,6 @@
 """
 The project has one name: ChatbotLab (chatbotlab in identifiers). The old
-names, humanlike / human-like / generic_chatbot, may appear only where the
+names, humanlike / human-like / generic_chatbot (and variants), may appear only where the
 ALLOWLIST below says why. See docs/naming.md.
 
 Scans every tracked text file (git ls-files); skipped when there is no git
@@ -14,52 +14,73 @@ from pathlib import Path
 
 import pytest
 
-OLD_NAME = re.compile(r"humanlike|human-like|generic_chatbot", re.IGNORECASE)
+OLD_NAME = re.compile(r"humanlike|human[- ]like|generic[-_ ]?chatbot", re.IGNORECASE)
 
-# Lock files only repeat package names; their own names are checked elsewhere.
-SKIP = ["*.lock", "*package-lock.json"]
+# The humanlike-delay feature keeps its name: it is a bot setting, a database
+# column (chatbot_bot.humanlike_delay), an API field and an admin label.
+FEATURE = [
+    r"humanlike_delay(?:_config)?",
+    r"use_humanlike_delay",
+    r"useHumanlikeDelay",
+    r"humanlike[ -]delays?",  # prose and the admin label
+    r"0013_bot_humanlike_delay_control_humanlike_delay",  # migration names
+    r"0015_add_humanlike_delay_config",
+]
+# Names of LIVE hand-built AWS resources (docs/naming.md). They are replaced
+# at the cutover, not renamed.
+LIVE_EB = [r"humanlikebot", r"humanlikebot-env", r"humanlike-bot-development-env"]
+LIVE = [
+    *LIVE_EB,
+    r"humanlikebotcache-(?:\*|\w+)",
+    r"humanlike-chatbot-dev-redis",
+    r"humanlike-chatbot-bedrock-svc",
+    r"humanlike-chatbot-production\*?",
+    r"humanlike-chatbot-tfstate-ef0f21a8",
+]
 
-# (path glob, pattern, why). A match of the pattern on a line of a matching
-# file is cut out before the line is checked for an old name.
+# (path glob, exact old-name tokens allowed there, why). Each token must stand
+# alone: not inside a longer word or hyphenated name.
 ALLOWLIST = [
-    # The humanlike-delay feature keeps its name: it is a bot setting, a
-    # database column (chatbot_bot.humanlike_delay), an API field and an admin
-    # label. Covers humanlike_delay, use_humanlike_delay, useHumanlikeDelay,
-    # humanlike_delay_config, migration names and "humanlike delay(s)" prose.
-    ("*", r"\w*humanlike[_ ]?delays?\w*", "feature identifier"),
-    # Model help_text (also frozen in migrations): rewording it would add a migration.
-    ("*", r"human-like (chunks|typing delays)", "help_text in models and migrations"),
-    # The research docs on human-like interaction, and links to them.
-    ("docs/humanlike-interaction/*", r".*", "research docs"),
-    ("*", r"humanlike-interaction/", "link to the research docs"),
-    # This test, and the old -> new map, name the old names on purpose.
-    ("api/chatbot/tests/test_naming.py", r".*", "this test"),
-    ("docs/naming.md", r".*", "old -> new map"),
-    # Research prose about the feature, and the paper's title.
+    ("*", FEATURE, "feature identifier"),
+    # Model help_text, frozen in migrations: rewording it would add a migration.
+    ("*", [r"human-like (?:chunks|typing delays)"], "help_text"),
+    ("*", [r"(?:docs/)?humanlike-interaction/(?:index)?"], "link to the research docs"),
+    (
+        "docs/humanlike-interaction/*",
+        [
+            r"Human-Like Interaction",
+            r"human-like conversational",
+            r"human-likeness",
+            r"humanlike timing",
+        ],
+        "research docs",
+    ),
     (
         "README.md",
-        r"Human-like touches|Human-Like Chatbot Interaction",
+        [r"Human-like touches", r"Human-Like Chatbot Interaction"],
         "research prose, paper title",
     ),
-    ("docs/index.rst", r"Human-like interaction", "research prose"),
-    # Names of LIVE hand-built AWS resources. They are replaced at the cutover,
-    # not renamed, so they appear only where they are inventoried, torn down,
-    # or denied to the Terraform roles.
-    *(
-        (
-            path,
-            r"humanlikebot[\w*/-]*|humanlike-bot-development-env|humanlike-chatbot-[\w*-]+",
-            "live resource",
-        )
-        for path in (
-            "docs/deployment/data-migration.rst",  # cutover and teardown runbook
-            "infra/terraform/README.md",  # what Terraform does not manage
-            ".github/workflows/deploy-infrastructure.yml",  # same, in the header
-            "infra/terraform/bootstrap/iam/*.json",  # guardrail Deny lists
-            "infra/terraform/tests/check_workflows.py",  # tests those Denies
-        )
+    ("docs/index.rst", [r"Human-like interaction"], "research prose"),
+    (
+        "docs/naming.md",
+        [
+            *LIVE,
+            r"`humanlike`",
+            r"`human-like`",
+            r"`generic_chatbot`",
+            r"human-like interaction",
+        ],
+        "old -> new map",
     ),
+    ("docs/deployment/data-migration.rst", LIVE, "cutover and teardown runbook"),
+    ("infra/terraform/README.md", LIVE_EB, "what Terraform does not manage"),
+    (".github/workflows/deploy-infrastructure.yml", LIVE_EB, "same, in the header"),
+    ("infra/terraform/bootstrap/iam/*.json", LIVE_EB, "guardrail Deny lists"),
+    ("infra/terraform/tests/check_workflows.py", LIVE_EB, "tests those Denies"),
+    ("api/chatbot/tests/test_naming.py", [r".*"], "this test names them on purpose"),
 ]
+# A display name never keeps an old name, whatever the file.
+DISPLAY_NAME = re.compile(r"\s*-?\s*name:")
 
 
 def tracked_lines():
@@ -75,8 +96,7 @@ def tracked_lines():
         pytest.skip("not a git checkout")
     # -I skips binary files; exit status 1 means no match.
     grep = subprocess.run(
-        ["git", "grep", "-n", "-I", "-i", "-E", OLD_NAME.pattern, "--", "."]
-        + [f":(exclude,glob)**/{glob}" for glob in SKIP],
+        ["git", "grep", "-n", "-I", "-i", "-E", OLD_NAME.pattern],
         cwd=root,
         capture_output=True,
         text=True,
@@ -89,9 +109,13 @@ def tracked_lines():
 
 def offends(path, text):
     """The line with its allowed old names cut out, if an old name remains."""
-    for glob, pattern, _ in ALLOWLIST:
-        if fnmatch.fnmatch(path, glob):
-            text = re.sub(pattern, "", text, flags=re.IGNORECASE)
+    if not (path.startswith(".github/workflows/") and DISPLAY_NAME.match(text)):
+        for glob, tokens, _ in ALLOWLIST:
+            if fnmatch.fnmatch(path, glob):
+                token = "|".join(tokens)
+                text = re.sub(
+                    rf"(?<![\w-])(?:{token})(?![\w-])", "", text, flags=re.IGNORECASE
+                )
     return text if OLD_NAME.search(text) else None
 
 
