@@ -8,6 +8,7 @@ copies participant data to the machine running the journey.
 """
 
 import csv
+import datetime as dt
 import io
 import json
 import os
@@ -89,6 +90,13 @@ def test_studies_page_and_filters(staff_page):
     page.get_by_role("button", name="Filter").click()
     assert study_row(page).count() == 1, f"{STUDY!r} gone for {first}..{last}"
     assert read_row(page) == row
+
+    # Started after the last conversation: the study drops out.
+    after = (dt.date.fromisoformat(last) + dt.timedelta(days=1)).isoformat()
+    page.goto("/api/admin/studies/")
+    page.get_by_label("Started from").fill(after)
+    page.get_by_role("button", name="Filter").click()
+    assert study_row(page).count() == 0, f"{STUDY!r} still shown from {after}"
 
     # A date range before any data: the study drops out.
     page.goto("/api/admin/studies/")
