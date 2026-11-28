@@ -189,8 +189,9 @@ run "source_admits_only_the_runner" {
   }
 }
 
-# The runner reaches the two databases on 3306 and the internet on 80/443
-# (Debian packages, the two scripts from GitHub); nothing can reach it.
+# The runner reaches the two databases on 3306 and the internet on 443 only
+# (Secrets Manager and CloudWatch for ECS, Debian's packages over HTTPS, the
+# two scripts from GitHub); nothing can reach it.
 run "runner_network_is_minimal" {
   command = plan
 
@@ -211,9 +212,9 @@ run "runner_network_is_minimal" {
       for k, rule in aws_security_group_rule.migration_runner_egress :
       "${rule.from_port}:${contains(["http", "https"], k) ? join(",", rule.cidr_blocks) : rule.source_security_group_id}"
       ]) == toset([
-      "3306:sg-database", "3306:sg-source", "443:0.0.0.0/0", "80:0.0.0.0/0",
+      "3306:sg-database", "3306:sg-source", "443:0.0.0.0/0",
     ])
-    error_message = "Runner egress: 3306 to the two database groups, 80 and 443 to the internet; nothing else."
+    error_message = "Runner egress: 3306 to the two database groups, 443 to the internet (the stack has no VPC endpoints: ECS reaches Secrets Manager and CloudWatch, the task Debian and GitHub, over HTTPS); nothing else."
   }
 
   assert {
@@ -327,6 +328,34 @@ run "task_definition_keeps_secrets_out_of_args_and_logs" {
       contains(jsondecode(output.migration_runner.task_definition).tags, t)
     ])
     error_message = "The task definition carries the Project and Environment tags."
+  }
+}
+
+# The task holds both databases' credentials: what it runs is pinned. The
+# image by digest, the MariaDB client by exact Debian version (fetched over
+# HTTPS; apt checks Debian's signatures), the scripts by SHA-256 (above).
+run "task_runs_pinned_software_only" {
+  command = plan
+
+  variables {
+    migration_window = true
+  }
+
+  assert {
+    condition = alltrue([
+      for c in jsondecode(output.migration_runner.task_definition).containerDefinitions :
+      can(regex("^[a-z0-9./-]+@sha256:[0-9a-f]{64}$", c.image))
+    ])
+    error_message = "The image must be pinned by digest (name@sha256:<64 hex>), never by a tag."
+  }
+
+  assert {
+    condition = alltrue([
+      for c in jsondecode(output.migration_runner.task_definition).containerDefinitions :
+      can(regex("apt-get install [^\\n]*mariadb-client=[0-9]+:[^ ]+", c.entryPoint[2]))
+      && strcontains(c.entryPoint[2], "https://deb.debian.org")
+    ])
+    error_message = "The MariaDB client must be installed at an exact version, from Debian over HTTPS."
   }
 }
 
