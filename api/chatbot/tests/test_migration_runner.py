@@ -30,9 +30,21 @@ if what == "hang":
     child = subprocess.Popen(["sleep", "600"])
     pathlib.Path(os.environ["FAKE_CALLS"] + ".pid").write_text(str(child.pid))
     time.sleep(600)
+if what == "printhang":
+    print("progress-before-hang")  # no flush: the runner must run us unbuffered
+    time.sleep(600)
+if what == "selfkill":
+    import signal
+    os.kill(os.getpid(), signal.SIGKILL)
 if what == "leak":
     print("password", os.environ.get("MIG_TARGET_PASSWORD"), flush=True)
     what = 0
+if what == "leakerr":
+    print("password", os.environ.get("MIG_TARGET_PASSWORD"), file=sys.stderr, flush=True)
+    what = 0
+if what == "busy":
+    print("REFUSED: 1 other session(s) are connected to the target database; it may be in use.")
+    what = 2
 sys.exit(what)
 """
 
@@ -48,6 +60,7 @@ def runner(tmp_path, monkeypatch):
     fake.write_text(FAKE)
     monkeypatch.setattr(module, "DBCOPY", fake)
     monkeypatch.setattr(module, "GRACE", 1)
+    monkeypatch.setattr(module, "RESET_WAIT", 0, raising=False)
     monkeypatch.setenv("FAKE_CALLS", str(tmp_path / "calls"))
     monkeypatch.setenv("MIG_TARGET_HOST", "target.example")
     monkeypatch.setenv("MIG_TARGET_DATABASE", "chatbot_db")
@@ -127,6 +140,52 @@ def test_timeout_stops_the_step_and_its_children(runner, tmp_path):
         os.kill(pid, 0)
 
 
+def test_step_output_reaches_the_log_before_a_timeout(runner, capfd):
+    runner({"preflight": ["printhang"]}, "--timeout", "1", "--retries", "0", "check")
+    assert "progress-before-hang" in capfd.readouterr().out
+
+
+def test_a_step_killed_by_a_signal_is_a_crash_not_retried(runner, capfd):
+    code, calls = runner({"dump": ["selfkill", 0]}, "--retries", "3", "copy")
+    assert code == 2
+    assert calls.count("dump") == 1
+    assert "RUNNER FAILED" in capfd.readouterr().err
+
+
+def test_restore_retry_waits_for_sessions_to_drain(runner):
+    plan = {"restore": ["hang", 0], "reset-target": ["busy", "busy", 0]}
+    code, calls = runner(plan, "--timeout", "1", "--retries", "1", "copy")
+    assert code == 0
+    assert calls[3:] == [
+        "restore",
+        "reset-target",
+        "reset-target",
+        "reset-target",
+        "restore",
+        "verify",
+    ]
+
+
+def test_reset_polling_is_bounded(runner, monkeypatch):
+    monkeypatch.setattr(runner.module, "RESET_POLLS", 3)
+    plan = {"restore": ["hang", 0], "reset-target": ["busy"]}
+    code, calls = runner(plan, "--timeout", "1", "--retries", "1", "copy")
+    assert code == 2
+    assert calls.count("reset-target") == 3
+    assert calls.count("restore") == 1
+
+
+def test_a_stopped_task_still_prints_the_record(runner, tmp_path, capfd):
+    run_dir = tmp_path / "stopped"
+    run_dir.mkdir()
+    (run_dir / "run.log").write_text('{"step": "dump", "status": "RECORDED"}\n')
+    runner.module.record_dir = run_dir
+    with pytest.raises(SystemExit) as exit_info:
+        runner.module.terminate(15, None)
+    assert exit_info.value.code == 2
+    assert "RECORDED" in capfd.readouterr().out
+
+
 def test_check_is_a_read_only_preflight(runner):
     code, calls = runner({}, "check")
     assert (code, calls) == (0, ["preflight"])
@@ -134,6 +193,14 @@ def test_check_is_a_read_only_preflight(runner):
 
 def test_no_secret_is_ever_printed(runner, capfd):
     code, _ = runner({"verify": ["leak"]}, "copy")
+    out = capfd.readouterr()
+    assert code == 0
+    assert SECRET not in out.out + out.err
+    assert "password ***" in out.out
+
+
+def test_stderr_is_scrubbed_too(runner, capfd):
+    code, _ = runner({"verify": ["leakerr"]}, "copy")
     out = capfd.readouterr()
     assert code == 0
     assert SECRET not in out.out + out.err
