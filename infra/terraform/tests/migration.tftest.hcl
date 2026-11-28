@@ -20,6 +20,13 @@ mock_provider "aws" {
       account_id = "123456789012"
     }
   }
+  # Taken after the freeze (below), encrypted.
+  mock_data "aws_db_snapshot" {
+    defaults = {
+      snapshot_create_time = "2026-12-01T10:05:00Z"
+      encrypted            = true
+    }
+  }
 }
 
 mock_provider "aws" {
@@ -32,6 +39,9 @@ variables {
   project_name         = "chatbotlab"
   environment          = "production"
   admin_panel_password = "test-password-not-real"
+  # Only read with migration_window = true.
+  migration_source_snapshot = "chatbotlab-production-migration-source-20261201-1005"
+  migration_freeze_time     = "2026-12-01T10:00:00Z"
 }
 
 # Known at plan, so the policies and the task definition can be read.
@@ -95,6 +105,7 @@ run "window_closed_creates_nothing" {
   assert {
     condition = alltrue([
       length(aws_db_instance.migration_source) == 0,
+      length(data.aws_db_snapshot.migration_source) == 0,
       length(aws_db_parameter_group.migration_source) == 0,
       length(aws_security_group.migration_runner) == 0,
       length(aws_security_group.migration_source) == 0,
@@ -124,11 +135,11 @@ run "window_open_restores_the_source_privately" {
   assert {
     condition = alltrue([
       aws_db_instance.migration_source[0].identifier == "chatbotlab-production-migration-source",
-      aws_db_instance.migration_source[0].snapshot_identifier == "chatbotlab-production-migration-source",
+      aws_db_instance.migration_source[0].snapshot_identifier == "chatbotlab-production-migration-source-20261201-1005",
       aws_db_instance.migration_source[0].db_subnet_group_name == aws_db_subnet_group.database.name,
       toset(aws_db_instance.migration_source[0].vpc_security_group_ids) == toset(["sg-source"]),
     ])
-    error_message = "The source is the snapshot <prefix>-<env>-migration-source restored into this stack's private subnets, behind its own security group only."
+    error_message = "The source is the snapshot named by migration_source_snapshot restored into this stack's private subnets, behind its own security group only."
   }
 
   assert {
@@ -363,8 +374,9 @@ run "window_names_and_tags_fit_the_apply_role_scope" {
   command = plan
 
   variables {
-    migration_window = true
-    environment      = "test"
+    migration_window          = true
+    environment               = "test"
+    migration_source_snapshot = "chatbotlab-test-migration-source-20261201-1005"
   }
 
   assert {
@@ -412,4 +424,72 @@ run "window_closed_runs_the_app" {
     ]) == toset(["MinSize=1", "MaxSize=1"])
     error_message = "Outside the window the environment runs 1 to eb_max_instances instances."
   }
+}
+
+# A retried window must not restore the snapshot of an earlier attempt: the
+# snapshot is named per attempt and must be taken after this attempt's freeze
+# (step 4), or writes made since the earlier attempt are silently lost.
+run "window_needs_a_timestamped_snapshot" {
+  command = plan
+
+  variables {
+    migration_window          = true
+    migration_source_snapshot = "chatbotlab-production-migration-source"
+  }
+
+  expect_failures = [var.migration_source_snapshot]
+}
+
+run "window_refuses_another_environments_snapshot" {
+  command = plan
+
+  variables {
+    migration_window          = true
+    migration_source_snapshot = "chatbotlab-test-migration-source-20261201-1005"
+  }
+
+  expect_failures = [var.migration_source_snapshot]
+}
+
+run "window_needs_a_freeze_time" {
+  command = plan
+
+  variables {
+    migration_window      = true
+    migration_freeze_time = ""
+  }
+
+  expect_failures = [var.migration_freeze_time]
+}
+
+run "window_refuses_a_snapshot_older_than_the_freeze" {
+  command = plan
+
+  variables {
+    migration_window = true
+  }
+
+  override_data {
+    target = data.aws_db_snapshot.migration_source
+    values = { snapshot_create_time = "2026-12-01T09:59:00Z", encrypted = true }
+  }
+
+  expect_failures = [aws_db_instance.migration_source]
+}
+
+# The provider does not send StorageEncrypted on a snapshot restore: an
+# unencrypted snapshot would restore unencrypted. Refused before the restore.
+run "window_refuses_an_unencrypted_snapshot" {
+  command = plan
+
+  variables {
+    migration_window = true
+  }
+
+  override_data {
+    target = data.aws_db_snapshot.migration_source
+    values = { snapshot_create_time = "2026-12-01T10:05:00Z", encrypted = false }
+  }
+
+  expect_failures = [aws_db_instance.migration_source]
 }
