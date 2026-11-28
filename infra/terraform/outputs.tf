@@ -106,3 +106,10 @@ output "acm_validation_cname_value" {
   description = "The custom domain certificate's DNS validation record value (Terraform writes it in the Route 53 zone). Empty when no custom domain is configured."
   value       = var.domain_name != "" ? tolist(aws_acm_certificate.custom_domain[0].domain_validation_options)[0].resource_record_value : ""
 }
+
+# In the migration window only (migration.tf): what the runbook's commands
+# take. Null outside it.
+output "migration_runner" {
+  description = "The migration task: its definition (register-task-definition --cli-input-json), its network configuration (run-task --network-configuration) and its log group."
+  value       = local.migration_runner
+}

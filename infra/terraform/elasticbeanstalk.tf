@@ -148,17 +148,20 @@ resource "aws_elastic_beanstalk_environment" "chatbot_api" {
   }
 
   # ----- Auto scaling --------------------------------------------------------
+  # 0 instances while the migration window is open (migration.tf): a running
+  # app writes to the database (and its entrypoint runs migrate) while the
+  # copy empties, loads and verifies it. Closing the window starts it again.
   setting {
     namespace = "aws:autoscaling:asg"
     name      = "MinSize"
-    value     = "1"
+    value     = var.migration_window ? "0" : "1"
   }
   setting {
     namespace = "aws:autoscaling:asg"
     name      = "MaxSize"
     # Caller-controlled: 1 is plenty for most studies, raise it if hundreds of
     # conversations run at once.
-    value = tostring(var.eb_max_instances)
+    value = var.migration_window ? "0" : tostring(var.eb_max_instances)
   }
 
   # ----- Health check --------------------------------------------------------

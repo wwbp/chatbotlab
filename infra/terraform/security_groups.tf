@@ -112,6 +112,18 @@ resource "aws_security_group" "database" {
     security_groups = [aws_security_group.app_instances.id]
   }
 
+  # The cutover copy's task (migration.tf), only in the migration window.
+  dynamic "ingress" {
+    for_each = var.migration_window ? [1] : []
+    content {
+      description     = "MySQL port from the migration runner, in the migration window only"
+      from_port       = 3306
+      to_port         = 3306
+      protocol        = "tcp"
+      security_groups = [aws_security_group.migration_runner[0].id]
+    }
+  }
+
   egress {
     description = "I allow outbound traffic so RDS can reach AWS internal services for backups and monitoring"
     from_port   = 0

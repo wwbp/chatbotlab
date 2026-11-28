@@ -2082,21 +2082,56 @@ check("immediately after" in switch and "no other production apply" in switch,
       "data-migration.rst: step c must be applied right after the alias move, with no other production apply between")
 rehearsal_source = runbook.split("Rehearsal source\n", 1)[-1].split("\nProcedure\n", 1)[0]
 step13 = runbook.split("13. **Rehearsal before production.**", 1)[-1].split("\n14. ", 1)[0]
-# The source sits in the test stack's subnet group but is not in its state:
-# delete it before Destroy, or Destroy stops half-way. It is named outside the
-# test role's scope (no <PREFIX>-test- name, no Environment tag), so only the
-# administrator running the copy can touch it.
-check(0 <= step13.find("delete-db-instance --db-instance-identifier rehearsal-source-") < step13.find("Destroy Infrastructure"),
-      "data-migration.rst: step 13 must delete the rehearsal source before running Destroy Infrastructure")
-check("--db-instance-identifier rehearsal-source-" in rehearsal_source and "Key=Environment" not in rehearsal_source
-      and "main`` only" in rehearsal_source,
-      "data-migration.rst: name the rehearsal source rehearsal-source-<date>, untagged, and set the test "
-      "Environment's deployment branches to ``main`` only during a rehearsal")
+# The rehearsal source is the stack's own migration source (migration.tf,
+# tests/migration.tftest.hcl prove it private and encrypted): restored by
+# Terraform from an encrypted copy an administrator makes, destroyed with the
+# stack. Its snapshots are not in the state: step 13 deletes them.
 check("same AWS account" in runbook
-      and all(n in rehearsal_source for n in ("copy-db-snapshot", "--kms-key-id", "--no-publicly-accessible",
-                                              "StorageEncrypted", "<PREFIX>-test-database-subnet-group")),
-      "data-migration.rst: the rehearsal restores the snapshot in the same AWS account, private and encrypted like "
-      "production (re-encrypt an unencrypted snapshot with copy-db-snapshot --kms-key-id)")
+      and all(n in rehearsal_source for n in ("copy-db-snapshot", "--kms-key-id", "$P-migration-source",
+                                              "migration_window = true", "main`` only")),
+      "data-migration.rst: the rehearsal restores an encrypted copy (copy-db-snapshot --kms-key-id) named "
+      "<prefix>-test-migration-source through migration_window, in the same AWS account, with the test "
+      "Environment's deployment branches set to ``main`` only")
+# The data source reads $SRC on every plan while the window is open: delete
+# it only after the stack is destroyed, or the destroy's plan fails and
+# leaves a stack holding real data.
+check(0 <= step13.find("Destroy Infrastructure") < step13.find("delete-db-snapshot --db-snapshot-identifier $SRC"),
+      "data-migration.rst: step 13 must destroy the test stack first, then delete the rehearsal's snapshot copy")
+check("12. **Check and close the window.**" not in runbook,
+      "data-migration.rst: step 12 no longer closes the window (step 10 does)")
+# The window's copy runs inside AWS, with a time limit per step; the
+# workstation path only as a fallback, and also through runner.py.
+step7 = runbook.split("7. **Copy and prove it", 1)[-1].split("\n8. ", 1)[0]
+check("run --timeout" in step7 and " copy" in step7 and "dbcopy.py" not in step7,
+      "data-migration.rst: step 7 runs the copy with the in-AWS runner and a time limit")
+check("scripts/migration/runner.py --run-dir" in runbook.split("Fallback: from a workstation\n", 1)[-1],
+      "data-migration.rst: the workstation fallback must go through runner.py (time limit and retries)")
+# The run() helper: refuses anything but a task ARN, waits a bounded time,
+# and passes only exit code 0 (apt failing is 100, which "ends in 0" accepted).
+_runner = runbook.split("The in-AWS runner\n", 1)[-1].split("\nAccounts and grants\n", 1)[0]
+check(all(n in _runner for n in ('case "$T" in arn:aws:ecs:*)', "for i in $(seq 1 ", '[ "$code" = "0" ]')),
+      "data-migration.rst: run() must check the task ARN, bound its wait, and accept exactly exit code 0")
+check("80/443" not in runbook and "80 and 443" not in runbook,
+      "data-migration.rst: the runner's egress is 443 only (migration.tf)")
+# Each attempt has its own snapshot, newer than its freeze; a rolled-back
+# attempt closes the window and deletes its copy.
+check("migration_source_snapshot" in runbook and "migration_freeze_time" in runbook,
+      "data-migration.rst: the window's apply names this attempt's snapshot and the freeze time")
+_glance = runbook.split("Rollback at a glance\n", 1)[-1].split("\nTimings\n", 1)[0]
+check("migration_window = false" in _glance and "delete-db-snapshot" in _glance,
+      "data-migration.rst: the rollback table must close the window and delete this attempt's snapshot copy")
+# Nothing reaches the old database: every security group it has, not one.
+check("VpcSecurityGroups[].VpcSecurityGroupId" in runbook,
+      "data-migration.rst: the freeze proof must check every security group of the old database")
+# The new app stays down while the copy runs (migration.tf scales it to 0).
+_step6 = runbook.split("6. **Empty the new database.**", 1)[-1].split("\n7. ", 1)[0]
+check("describe-network-interfaces" in _step6 and "app-instances" in _step6,
+      "data-migration.rst: before emptying the target, prove the new app has no instance (no ENI in its group)")
+_facts = runbook.split("Facts to establish first\n", 1)[-1].split("\nThe in-AWS runner\n", 1)[0]
+check("DBParameterGroups" in _facts,
+      "data-migration.rst: confirm the old database runs the default parameter group (the restored copy does)")
+check("ecs:RunTask" in (TERRAFORM / "README.md").read_text(),
+      "README.md: the migration window's known limits must name the PassRole + ecs:RunTask residual")
 check(
     not re.search(r"Deployment branches\*\*[^.]*`staging`[^.]*production|production[^.]*Deployment branches\*\*[^.]*`staging`", readme),
     "README.md: production may deploy only from main",
