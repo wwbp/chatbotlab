@@ -341,6 +341,15 @@ def test_link_expires(invited):
     assert not page.context["validlink"]
 
 
+@pytest.mark.django_db
+def test_link_still_works_just_before_3_days(invited):
+    _, link = invited
+    later = datetime.now() + timedelta(days=2, hours=23)
+    with patch.object(default_token_generator, "_now", return_value=later):
+        page = Client().get(link.removeprefix(SITE_URL), follow=True)
+    assert page.context["validlink"]
+
+
 # ── Resend action ─────────────────────────────────────────────────────────────
 
 
