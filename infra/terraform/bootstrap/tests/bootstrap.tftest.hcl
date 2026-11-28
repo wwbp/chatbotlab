@@ -12,6 +12,10 @@ mock_provider "aws" {
       client_id_list = ["sts.amazonaws.com"]
     }
   }
+  # The provider validates policy_arn even when mocked.
+  mock_resource "aws_iam_policy" {
+    defaults = { arn = "arn:aws:iam::123456789012:policy/mock" }
+  }
 }
 
 mock_provider "local" {}
@@ -57,11 +61,15 @@ run "each_role_has_exactly_its_four_policies" {
   command = apply
 
   assert {
-    condition = alltrue([for e in ["production", "test"] :
-      toset([for a in aws_iam_role_policy_attachment.apply : a.policy_arn if a.role == aws_iam_role.apply[e].name]) ==
-      toset([for part in ["permissions", "abac", "guardrails", "secrets"] : aws_iam_policy.this["apply-${e}-${part}"].arn])
-    ])
+    condition = { for k, a in aws_iam_role_policy_attachment.apply : k => a.role } == merge([for e in ["production", "test"] : {
+      for part in ["permissions", "abac", "guardrails", "secrets"] : "apply-${e}-${part}" => "chatbotlab-terraform-apply-${e}"
+    }]...)
     error_message = "each apply role carries its own environment's four policies and nothing else"
+  }
+
+  assert {
+    condition     = alltrue([for k, a in aws_iam_role_policy_attachment.apply : a.policy_arn == aws_iam_policy.this[k].arn])
+    error_message = "attachment apply-<env>-<part> attaches the policy <prefix>-terraform-apply-<env>-<part>"
   }
 
   assert {
@@ -142,8 +150,8 @@ run "tags" {
 
   assert {
     condition = alltrue(concat(
-      [for e, r in aws_iam_role.apply : r.tags == { Project = "chatbotlab", Environment = e, ManagedBy = "bootstrap" }],
-      [for stem, p in aws_iam_policy.this : p.tags == { Project = "chatbotlab", Environment = strcontains(stem, "test") ? "test" : "production", ManagedBy = "bootstrap" }],
+      [for e, r in aws_iam_role.apply : tomap(r.tags) == tomap({ Project = "chatbotlab", Environment = e, ManagedBy = "bootstrap" })],
+      [for stem, p in aws_iam_policy.this : tomap(p.tags) == tomap({ Project = "chatbotlab", Environment = strcontains(stem, "test") ? "test" : "production", ManagedBy = "bootstrap" })],
     ))
     error_message = "roles and policies carry Project, Environment and ManagedBy=bootstrap"
   }
@@ -156,7 +164,8 @@ run "refuses_another_account" {
     account_id = "999999999999"
   }
 
-  expect_failures = [data.aws_caller_identity.current]
+  # The trust policies then name the other account's OIDC provider, so they fail too.
+  expect_failures = [data.aws_caller_identity.current, aws_iam_role.apply]
 }
 
 run "refuses_a_leftover_placeholder" {
@@ -173,7 +182,8 @@ run "refuses_a_policy_over_the_iam_size_limit" {
   command = plan
 
   variables {
-    project_name = "a-project-prefix-long-enough-to-push-policies-past-6144-chars"
+    # The longest prefix a role name allows (64 characters).
+    project_name = "a-37-character-prefix-the-role-allows"
   }
 
   expect_failures = [aws_iam_policy.this]
