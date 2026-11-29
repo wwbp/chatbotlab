@@ -51,13 +51,15 @@ run "names_are_exact" {
       "chatbotlab-terraform-apply-production-abac",
       "chatbotlab-terraform-apply-production-guardrails",
       "chatbotlab-terraform-apply-production-secrets",
+      "chatbotlab-terraform-apply-production-edge",
       "chatbotlab-terraform-apply-test-permissions",
       "chatbotlab-terraform-apply-test-abac",
       "chatbotlab-terraform-apply-test-guardrails",
       "chatbotlab-terraform-apply-test-secrets",
+      "chatbotlab-terraform-apply-test-edge",
       "chatbotlab-terraform-policy-check-permissions",
     ])
-    error_message = "exactly the two boundaries, the eight apply policies and the policy check's, by these names"
+    error_message = "exactly the two boundaries, the ten apply policies and the policy check's, by these names"
   }
 
   assert {
@@ -90,14 +92,14 @@ run "policy_check_role_only_validates_policies" {
   }
 }
 
-run "each_role_has_exactly_its_four_policies" {
+run "each_role_has_exactly_its_five_policies" {
   command = plan
 
   assert {
     condition = { for k, a in aws_iam_role_policy_attachment.apply : k => a.role } == merge([for e in ["production", "test"] : {
-      for part in ["permissions", "abac", "guardrails", "secrets"] : "apply-${e}-${part}" => "chatbotlab-terraform-apply-${e}"
+      for part in ["permissions", "abac", "guardrails", "secrets", "edge"] : "apply-${e}-${part}" => "chatbotlab-terraform-apply-${e}"
     }]...)
-    error_message = "each apply role carries its own environment's four policies and nothing else"
+    error_message = "each apply role carries its own environment's five policies and nothing else"
   }
 
   assert {
@@ -106,8 +108,8 @@ run "each_role_has_exactly_its_four_policies" {
   }
 
   assert {
-    condition     = length(aws_iam_role_policy_attachment.apply) == 8
-    error_message = "eight attachments: four per role"
+    condition     = length(aws_iam_role_policy_attachment.apply) == 10
+    error_message = "ten attachments: five per role"
   }
 }
 

@@ -1,0 +1,98 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadCloudFrontPrefixList",
+      "Effect": "Allow",
+      "Action": "ec2:GetManagedPrefixList*",
+      "Resource": "arn:aws:ec2:*:aws:prefix-list/*"
+    },
+    {
+      "Sid": "CreateWithoutResource",
+      "Effect": "Allow",
+      "Action": [
+        "cloudfront:CreateFunction",
+        "cloudfront:CreateOriginAccessControl"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "TagOnCreateCloudFront",
+      "Effect": "Allow",
+      "Action": "cloudfront:TagResource",
+      "Resource": "arn:aws:cloudfront::<ACCOUNT_ID>:distribution/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Environment": "test",
+          "aws:RequestTag/Project": "<PREFIX>"
+        },
+        "Null": {
+          "aws:ResourceTag/Project": "true",
+          "aws:ResourceTag/Environment": "true"
+        },
+        "ForAllValues:StringLike": {
+          "aws:TagKeys": [
+            "Environment",
+            "ManagedBy",
+            "Name",
+            "Project",
+            "Purpose",
+            "Tier",
+            "aws:cloudformation:*",
+            "elasticbeanstalk:*"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "TagOnCreateAcm",
+      "Effect": "Allow",
+      "Action": "acm:AddTagsToCertificate",
+      "Resource": "arn:aws:acm:*:<ACCOUNT_ID>:certificate/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Environment": "test",
+          "aws:RequestTag/Project": "<PREFIX>"
+        },
+        "Null": {
+          "aws:ResourceTag/Project": "true",
+          "aws:ResourceTag/Environment": "true"
+        },
+        "ForAllValues:StringLike": {
+          "aws:TagKeys": [
+            "Environment",
+            "ManagedBy",
+            "Name",
+            "Project",
+            "Purpose",
+            "Tier",
+            "aws:cloudformation:*",
+            "elasticbeanstalk:*"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "OwnCloudFrontFunctions",
+      "Effect": "Allow",
+      "Action": [
+        "cloudfront:DeleteFunction",
+        "cloudfront:DescribeFunction",
+        "cloudfront:GetFunction",
+        "cloudfront:PublishFunction",
+        "cloudfront:TestFunction",
+        "cloudfront:UpdateFunction"
+      ],
+      "Resource": "arn:aws:cloudfront::<ACCOUNT_ID>:function/<PREFIX>-test-*"
+    },
+    {
+      "Sid": "CloudFrontOriginAccessControls",
+      "Effect": "Allow",
+      "Action": [
+        "cloudfront:DeleteOriginAccessControl",
+        "cloudfront:GetOriginAccessControl"
+      ],
+      "Resource": "arn:aws:cloudfront::<ACCOUNT_ID>:origin-access-control/*"
+    }
+  ]
+}

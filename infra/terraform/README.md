@@ -348,6 +348,10 @@ Residual risks, accepted for now:
   `Environment` tag (only that action, only on distributions; checked). An
   approved run could so adopt another project's untagged distribution and
   then manage it: a website misconfigured, no data. The live ones are denied by ID.
+  The same holds for **ACM tag-on-create** (`TagOnCreateAcm`): RequestCertificate
+  with tags authorises `acm:AddTagsToCertificate` on the new, untagged
+  certificate, so an untagged certificate of another project could be adopted
+  and then deleted if nothing uses it (one in use cannot be deleted).
 - **Verify at the first test apply** that the launch-template user-data Deny
   (`DenyOwnLaunchTemplateDataReads`, `aws:ViaAWSService = false`) does not
   block Elastic Beanstalk or CloudFormation; an AccessDenied on
@@ -431,7 +435,7 @@ What it creates, for `<env>` = `production` and `test`:
    (environment `production`, ref `refs/heads/main`) or
    `bootstrap/iam/apply-test-trust.json` (environment `test`, refs
    `refs/heads/main` and `refs/heads/test/*`). Permissions:
-   4 customer managed policies (one would exceed IAM's 6144-character
+   5 customer managed policies (one would exceed IAM's 6144-character
    limit), each from its file, attached to the role:
 
    | Policy name | File (production) | File (test) |
@@ -440,15 +444,18 @@ What it creates, for `<env>` = `production` and `test`:
    | `<PREFIX>-terraform-apply-<env>-abac` | `bootstrap/iam/apply-production-abac.json` | `bootstrap/iam/apply-test-abac.json` |
    | `<PREFIX>-terraform-apply-<env>-guardrails` | `bootstrap/iam/apply-production-guardrails.json` | `bootstrap/iam/apply-test-guardrails.json` |
    | `<PREFIX>-terraform-apply-<env>-secrets` | `bootstrap/iam/apply-production-secrets.json` | `bootstrap/iam/apply-test-secrets.json` |
+   | `<PREFIX>-terraform-apply-<env>-edge` | `bootstrap/iam/apply-production-edge.json` | `bootstrap/iam/apply-test-edge.json` |
 
    That is `<PREFIX>-terraform-apply-production-permissions`,
    `<PREFIX>-terraform-apply-production-abac`,
-   `<PREFIX>-terraform-apply-production-guardrails` and
-   `<PREFIX>-terraform-apply-production-secrets` for production, and
+   `<PREFIX>-terraform-apply-production-guardrails`,
+   `<PREFIX>-terraform-apply-production-secrets` and
+   `<PREFIX>-terraform-apply-production-edge` for production, and
    `<PREFIX>-terraform-apply-test-permissions`,
    `<PREFIX>-terraform-apply-test-abac`,
-   `<PREFIX>-terraform-apply-test-guardrails` and
-   `<PREFIX>-terraform-apply-test-secrets` for test.
+   `<PREFIX>-terraform-apply-test-guardrails`,
+   `<PREFIX>-terraform-apply-test-secrets` and
+   `<PREFIX>-terraform-apply-test-edge` for test.
    They scope RDS, ElastiCache, Elastic
    Beanstalk, logs and S3 to `<PREFIX>-<env>` names, and EC2, load
    balancing, Auto Scaling, CloudFormation, CloudFront and ACM to the

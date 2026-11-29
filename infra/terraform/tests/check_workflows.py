@@ -824,7 +824,11 @@ ENVIRONMENTS = ("test", "production")
 # roles reach them by tag (Environment / Project), not by name.
 TAG_SCOPED_SERVICES = {"ec2", "autoscaling", "elasticloadbalancing", "cloudformation", "cloudfront", "acm", "cloudwatch"}
 # Calls with no resource to tag: nothing narrower than "*" exists.
-UNTAGGABLE_ACTIONS = {"cloudwatch:PutMetricData"}
+# CloudFront's CreateFunction and CreateOriginAccessControl take no resource
+# (Service Authorization Reference), and carry no tags to condition on (origin
+# access controls cannot be tagged; aws_cloudfront_function sends none).
+# Creating one is harmless; updating and deleting stay name-scoped.
+UNTAGGABLE_ACTIONS = {"cloudwatch:PutMetricData", "cloudfront:CreateFunction", "cloudfront:CreateOriginAccessControl"}
 # Actions an aws:ResourceTag condition does not apply to (no resource type),
 # found in a tag-conditioned statement once (Access Analyzer).
 # DescribeLaunchConfigurations returns user data too, and also has no resource.
@@ -894,7 +898,7 @@ STAR_ALLOWLIST = {
     "elasticbeanstalk:DescribeE*", "elasticbeanstalk:DescribeI*", "elasticbeanstalk:DescribeP*",
     "elasticbeanstalk:List*", "elasticloadbalancing:Describe*", "iam:Get*", "iam:List*", "logs:Describe*",
     "rds:Describe*", "rds:ListTagsForResource", "route53:Get*", "route53:List*", "s3:ListAllMyBuckets", "sts:GetCallerIdentity",
-    "bedrock:InvokeModel*", "cloudwatch:PutMetricData",
+    "bedrock:InvokeModel*", "cloudwatch:PutMetricData", "cloudfront:CreateFunction", "cloudfront:CreateOriginAccessControl",
 }
 # Statements that may only appear tag-scoped (own aws:ResourceTag or
 # aws:RequestTag): writes to CloudFront distributions, which serve the live
