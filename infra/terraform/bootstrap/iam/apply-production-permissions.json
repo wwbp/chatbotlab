@@ -141,6 +141,7 @@
         "acm:List*",
         "autoscaling:Describe*",
         "cloudfront:List*",
+        "cloudwatch:DescribeAlarms",
         "ec2:Describe*",
         "elasticache:Describe*",
         "elasticache:ListTagsForResource",

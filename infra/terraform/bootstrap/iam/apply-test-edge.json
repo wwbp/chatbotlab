@@ -190,6 +190,27 @@
           ]
         }
       }
+    },
+    {
+      "Sid": "ElasticBeanstalkListeners",
+      "Effect": "Allow",
+      "Action": [
+        "elasticloadbalancing:CreateListener",
+        "elasticloadbalancing:DeleteListener"
+      ],
+      "Resource": "arn:aws:elasticloadbalancing:*:<ACCOUNT_ID>:listener/app/awseb-*/*/*"
+    },
+    {
+      "Sid": "ListenersOnOwnLoadBalancer",
+      "Effect": "Allow",
+      "Action": "elasticloadbalancing:CreateListener",
+      "Resource": "arn:aws:elasticloadbalancing:*:<ACCOUNT_ID>:loadbalancer/app/awseb-*/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Environment": "test",
+          "aws:ResourceTag/Project": "<PREFIX>"
+        }
+      }
     }
   ]
 }
