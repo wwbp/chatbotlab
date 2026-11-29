@@ -906,7 +906,7 @@ STAR_ALLOWLIST = {
     "elasticbeanstalk:DescribeE*", "elasticbeanstalk:DescribeI*", "elasticbeanstalk:DescribeP*",
     "elasticbeanstalk:List*", "elasticloadbalancing:Describe*", "iam:Get*", "iam:List*", "logs:Describe*",
     "rds:Describe*", "rds:ListTagsForResource", "route53:Get*", "route53:List*", "s3:ListAllMyBuckets", "sts:GetCallerIdentity",
-    "bedrock:InvokeModel*", "cloudwatch:PutMetricData", "cloudfront:CreateFunction", "cloudfront:CreateOriginAccessControl",
+    "bedrock:InvokeModel*", "cloudwatch:DescribeAlarms", "cloudwatch:PutMetricData", "cloudfront:CreateFunction", "cloudfront:CreateOriginAccessControl",
 }
 # Statements that may only appear tag-scoped (own aws:ResourceTag or
 # aws:RequestTag): writes to CloudFront distributions, which serve the live
@@ -1158,7 +1158,9 @@ def tag_scope_problems(st, environment):
 # another project's untagged distribution or certificate matches too.
 CF_DISTRIBUTIONS = "arn:aws:cloudfront::<ACCOUNT_ID>:distribution/*"
 ACM_CERTIFICATES = "arn:aws:acm:*:<ACCOUNT_ID>:certificate/*"
-UNTAGGED_CREATES = {"cloudfront:TagResource": CF_DISTRIBUTIONS, "acm:AddTagsToCertificate": ACM_CERTIFICATES}
+EB_ALARMS = "arn:aws:cloudwatch:*:<ACCOUNT_ID>:alarm:awseb-*"
+UNTAGGED_CREATES = {"cloudfront:TagResource": CF_DISTRIBUTIONS, "acm:AddTagsToCertificate": ACM_CERTIFICATES,
+                    "cloudwatch:TagResource": EB_ALARMS}
 
 
 def untagged_create_ok(st, environment):
@@ -1612,6 +1614,7 @@ for name, policy in policies.items():
             *((x, own["secret"]) for x in ("secretsmanager:DescribeSecret", "secretsmanager:GetResourcePolicy")),
             *((x, f"arn:aws:wafv2:us-east-1:{a}:global/webacl/{p}-edge/0a1b") for x in ("wafv2:GetWebACL", "wafv2:ListTagsForResource")),
             ("logs:DescribeLogGroups", "*"),
+            ("cloudwatch:DescribeAlarms", "*"),  # CloudFormation reads Elastic Beanstalk's alarms back
             ("logs:ListTagsForResource", f"arn:aws:logs:us-east-1:{a}:log-group:/aws/elasticbeanstalk/{p}-migration-runner"),
         ]
         for action, arn in plan_reads:
@@ -1652,6 +1655,51 @@ for name, policy in policies.items():
                   f"{fname}.json: ec2:CreateVpcEndpoint is authorised on its own tagged {res.split('/')[0]}: allow it")
             check(not allows_existing(policy, "ec2:CreateVpcEndpoint", arn, {"Project": "meetlab", "Environment": environment}),
                   f"{fname}.json: must not allow ec2:CreateVpcEndpoint in another project's {res.split('/')[0]}")
+        # Elastic Beanstalk creates the environment's launch template without
+        # tags (and checks CreateLaunchTemplate itself, untagged), so the
+        # second test apply failed on ec2:CreateLaunchTemplate. AWS's standard
+        # AdministratorAccess-AWSElasticBeanstalk grants exactly
+        # ec2:CreateLaunchTemplate* and ec2:DeleteLaunchTemplate* without a
+        # condition; the role mirrors that, on launch templates only.
+        _lt = "arn:aws:ec2:us-east-1:<ACCOUNT_ID>:launch-template/lt-0123"
+        for action in ("ec2:CreateLaunchTemplate", "ec2:CreateLaunchTemplateVersion",
+                       "ec2:DeleteLaunchTemplate", "ec2:DeleteLaunchTemplateVersions"):
+            check(allows_existing(policy, action, _lt, {}),
+                  f"{fname}.json: Elastic Beanstalk's launch template has no tags: allow {action} on it (as AWS's EB policy does)")
+        # Its listeners carry no tags either (CloudFormation's Listener has no
+        # Tags property; seen on an existing environment: 0 tags, the target
+        # group next to it 6). Create and delete on Elastic Beanstalk's own
+        # load balancers (awseb-*), and create only on a load balancer that
+        # carries this stack's tags. No ModifyListener: it could forward
+        # another environment's traffic elsewhere.
+        _lsn = "arn:aws:elasticloadbalancing:us-east-1:<ACCOUNT_ID>:listener/app/awseb--AWSEB-0a1b2c/0123abcd/4567ef01"
+        _alb = "arn:aws:elasticloadbalancing:us-east-1:<ACCOUNT_ID>:loadbalancer/app/awseb--AWSEB-0a1b2c/0123abcd"
+        for action in ("elasticloadbalancing:CreateListener", "elasticloadbalancing:DeleteListener"):
+            check(allows_existing(policy, action, _lsn, {}),
+                  f"{fname}.json: Elastic Beanstalk's listener has no tags: allow {action} on it")
+            check(not allows_existing(policy, action, _lsn.replace("awseb--AWSEB-0a1b2c", "meetlab-alb"), {}),
+                  f"{fname}.json: {action} on untagged listeners only for Elastic Beanstalk's awseb-* load balancers")
+        check(not allows_existing(policy, "elasticloadbalancing:ModifyListener", _lsn, {}),
+              f"{fname}.json: must not allow elasticloadbalancing:ModifyListener on an untagged listener")
+        check(allows_existing(policy, "elasticloadbalancing:CreateListener", _alb, own_tags_),
+              f"{fname}.json: CreateListener is authorised on the load balancer too: allow it on its own tagged one")
+        for tags in ({}, {"Project": "meetlab", "Environment": environment}):
+            check(not allows_existing(policy, "elasticloadbalancing:CreateListener", _alb, tags),
+                  f"{fname}.json: must not allow CreateListener on a load balancer tagged {tags}")
+        # Its two CloudWatch alarms (awseb-<env>-stack-AWSEBCloudwatchAlarmHigh/Low),
+        # as AWS's EB policy grants them (alarm:awseb-*), plus TagResource
+        # for the stack tags they carry.
+        _alarm = "arn:aws:cloudwatch:us-east-1:<ACCOUNT_ID>:alarm:awseb-e-abc123-stack-AWSEBCloudwatchAlarmHigh-X1"
+        for action in ("cloudwatch:PutMetricAlarm", "cloudwatch:DeleteAlarms", "cloudwatch:TagResource"):
+            ok = (allows_tagged(policy, action, _alarm, {}) and not allows_tagged(policy, action, _alarm, {"Project": "meetlab"})
+                  if action == "cloudwatch:TagResource" else allows_existing(policy, action, _alarm, {}))
+            check(ok, f"{fname}.json: Elastic Beanstalk creates {_alarm}: allow {action}"
+                      + (" (tag-on-create, own tags only)" if action == "cloudwatch:TagResource" else ""))
+            check(not allows(policy, action, "arn:aws:cloudwatch:us-east-1:<ACCOUNT_ID>:alarm:meetlab-cpu"),
+                  f"{fname}.json: {action} only on Elastic Beanstalk's awseb-* alarms")
+        check(not allows(policy, "ec2:ModifyLaunchTemplate", _lt) or allows_tagged(policy, "ec2:ModifyLaunchTemplate", _lt, own_tags_)
+              and not allows_existing(policy, "ec2:ModifyLaunchTemplate", _lt, {}),
+              f"{fname}.json: ec2:ModifyLaunchTemplate (default version) stays on its own tagged templates")
         # Calls that take no resource (Service Authorization Reference: no
         # resource type) are granted only by an Allow on "*"; one on a named
         # ARN never matches them.
