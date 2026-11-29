@@ -8,6 +8,21 @@
       "Resource": "arn:aws:ec2:*:aws:prefix-list/*"
     },
     {
+      "Sid": "ElastiCacheServerlessEndpoint",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateVpcEndpoint",
+        "ec2:DeleteVpcEndpoints",
+        "ec2:ModifyVpcEndpoint"
+      ],
+      "Resource": "arn:aws:ec2:*:<ACCOUNT_ID>:vpc-endpoint/*",
+      "Condition": {
+        "Bool": {
+          "aws:ViaAWSService": "true"
+        }
+      }
+    },
+    {
       "Sid": "CreateWithoutResource",
       "Effect": "Allow",
       "Action": [

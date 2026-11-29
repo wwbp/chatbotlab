@@ -1616,6 +1616,28 @@ for name, policy in policies.items():
             for arn in ("*", "arn:aws:ec2:us-east-1:<ACCOUNT_ID>:instance/i-0123"):
                 check(not matching(policy, "Allow", action, arn), f"{fname}.json: must not allow {action}")
 
+        # ElastiCache Serverless creates its VPC endpoint with the caller's
+        # credentials (a forward access session), so the apply role itself
+        # needs ec2:*VpcEndpoint*. Without it the first test apply ended in
+        # 'create-failed' (CloudTrail: UnauthorizedOperation on
+        # ec2:CreateVpcEndpoint, vpc-endpoint/*). The endpoint has no tags,
+        # so it is allowed only when an AWS service makes the call.
+        _vpce = "arn:aws:ec2:us-east-1:<ACCOUNT_ID>:vpc-endpoint/vpce-0123"
+        for action in ("ec2:CreateVpcEndpoint", "ec2:ModifyVpcEndpoint", "ec2:DeleteVpcEndpoints"):
+            grants = [st for st in matching(policy, "Allow", action, _vpce)
+                      if st.get("Condition", {}).get("Bool", {}).get("aws:ViaAWSService") == "true"]
+            check(grants, f"{fname}.json: ElastiCache calls {action} on its endpoint as this role: allow it via an AWS service")
+            check(all(st.get("Condition", {}).get("Bool", {}).get("aws:ViaAWSService") == "true"
+                      for st in matching(policy, "Allow", action, "arn:aws:ec2:us-east-1:<ACCOUNT_ID>:vpc-endpoint/*")
+                      if not own_tags(st.get("Condition", {}), "ResourceTag", environment)
+                      and not own_tags(st.get("Condition", {}), "RequestTag", environment)),
+                  f"{fname}.json: {action} on untagged VPC endpoints only via an AWS service")
+        for res in ("subnet/subnet-0123", "security-group/sg-0123", "vpc/vpc-0123"):
+            arn = f"arn:aws:ec2:us-east-1:<ACCOUNT_ID>:{res}"
+            check(allows_existing(policy, "ec2:CreateVpcEndpoint", arn, own_tags_),
+                  f"{fname}.json: ec2:CreateVpcEndpoint is authorised on its own tagged {res.split('/')[0]}: allow it")
+            check(not allows_existing(policy, "ec2:CreateVpcEndpoint", arn, {"Project": "meetlab", "Environment": environment}),
+                  f"{fname}.json: must not allow ec2:CreateVpcEndpoint in another project's {res.split('/')[0]}")
         # Calls that take no resource (Service Authorization Reference: no
         # resource type) are granted only by an Allow on "*"; one on a named
         # ARN never matches them.
