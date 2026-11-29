@@ -334,6 +334,13 @@ Residual risks, accepted for now:
   findings. Removing `iam:CreateRole` means an administrator pre-creates the
   stack's three roles per environment outside Terraform; that restructures
   `iam.tf` and is a separate change.
+- **ElastiCache Serverless endpoints** (edge policy): ElastiCache creates its
+  VPC endpoint with the apply role's credentials, so the role may create,
+  delete and modify `vpc-endpoint/*` when an AWS service makes the call, for
+  ElastiCache's service name or its `AmazonElastiCacheManaged=true` tag, as in
+  AWS's `ElastiCacheServiceRolePolicy`. Another project's ElastiCache Serverless
+  endpoint could be deleted this way only through a cache call, and the role
+  can only call its own caches.
 - The boundaries (at the 6144-character limit) do not restrict which subnets
   and security groups the stack's own roles launch instances into; the
   apply roles do. Production/test crossing is still refused by the tag Deny.

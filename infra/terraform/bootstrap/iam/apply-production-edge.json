@@ -12,13 +12,49 @@
       "Effect": "Allow",
       "Action": [
         "ec2:CreateVpcEndpoint",
-        "ec2:DeleteVpcEndpoints",
-        "ec2:ModifyVpcEndpoint"
+        "ec2:DeleteVpcEndpoints"
       ],
       "Resource": "arn:aws:ec2:*:<ACCOUNT_ID>:vpc-endpoint/*",
       "Condition": {
         "Bool": {
           "aws:ViaAWSService": "true"
+        },
+        "StringLike": {
+          "ec2:VpceServiceName": "com.amazonaws.elasticache.serverless.*"
+        }
+      }
+    },
+    {
+      "Sid": "ElastiCacheServerlessEndpointTag",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": "arn:aws:ec2:*:<ACCOUNT_ID>:vpc-endpoint/*",
+      "Condition": {
+        "Bool": {
+          "aws:ViaAWSService": "true"
+        },
+        "StringEquals": {
+          "ec2:CreateAction": "CreateVpcEndpoint",
+          "aws:RequestTag/AmazonElastiCacheManaged": "true"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "AmazonElastiCacheManaged"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "ElastiCacheServerlessEndpointModify",
+      "Effect": "Allow",
+      "Action": "ec2:ModifyVpcEndpoint",
+      "Resource": "arn:aws:ec2:*:<ACCOUNT_ID>:vpc-endpoint/*",
+      "Condition": {
+        "Bool": {
+          "aws:ViaAWSService": "true"
+        },
+        "StringEquals": {
+          "aws:ResourceTag/AmazonElastiCacheManaged": "true"
         }
       }
     },

@@ -1511,8 +1511,14 @@ for name, policy in policies.items():
             check(not extra, f"{fname}.json: unconditioned Allow on '*' outside the allowlist: {extra}")
         if "*" not in as_list(st.get("Resource", [])):
             tagging = [a for a in actions if any(fnmatchcase(t, a) for t in TAGGING_ACTIONS)]
+            # ElastiCache's own tag on the endpoint it creates: one key, only
+            # inside CreateVpcEndpoint, only via the service (no retagging).
+            elasticache_tag = (cond.get("Bool") == {"aws:ViaAWSService": "true"}
+                               and cond.get("StringEquals", {}).get("ec2:CreateAction") == "CreateVpcEndpoint"
+                               and cond.get("ForAllValues:StringEquals") == {"aws:TagKeys": ["AmazonElastiCacheManaged"]})
             untagged_only = untagged_create_ok(st, environment)
-            check(not tagging or ((own_tags(cond, "ResourceTag", environment) or untagged_only) and tag_keys_limited(cond)),
+            check(not tagging or elasticache_tag
+                  or ((own_tags(cond, "ResourceTag", environment) or untagged_only) and tag_keys_limited(cond)),
                   f"{fname}.json: {tagging} on named resources needs own aws:ResourceTag (or own aws:RequestTag on a "
                   f"distribution with no Project or Environment tag) and aws:TagKeys conditions")
         for a in actions:
@@ -1620,18 +1626,26 @@ for name, policy in policies.items():
         # credentials (a forward access session), so the apply role itself
         # needs ec2:*VpcEndpoint*. Without it the first test apply ended in
         # 'create-failed' (CloudTrail: UnauthorizedOperation on
-        # ec2:CreateVpcEndpoint, vpc-endpoint/*). The endpoint has no tags,
-        # so it is allowed only when an AWS service makes the call.
+        # ec2:CreateVpcEndpoint, vpc-endpoint/*). The grant mirrors AWS's
+        # ElastiCacheServiceRolePolicy: only via an AWS service, and only
+        # ElastiCache's own endpoints (its service name, or the
+        # AmazonElastiCacheManaged=true tag it adds on create), never
+        # another project's.
         _vpce = "arn:aws:ec2:us-east-1:<ACCOUNT_ID>:vpc-endpoint/vpce-0123"
-        for action in ("ec2:CreateVpcEndpoint", "ec2:ModifyVpcEndpoint", "ec2:DeleteVpcEndpoints"):
-            grants = [st for st in matching(policy, "Allow", action, _vpce)
-                      if st.get("Condition", {}).get("Bool", {}).get("aws:ViaAWSService") == "true"]
-            check(grants, f"{fname}.json: ElastiCache calls {action} on its endpoint as this role: allow it via an AWS service")
-            check(all(st.get("Condition", {}).get("Bool", {}).get("aws:ViaAWSService") == "true"
-                      for st in matching(policy, "Allow", action, "arn:aws:ec2:us-east-1:<ACCOUNT_ID>:vpc-endpoint/*")
+        _svc = ("StringLike", "ec2:VpceServiceName", "com.amazonaws.elasticache.serverless.*")
+        _managed = lambda kind: ("StringEquals", f"aws:{kind}/AmazonElastiCacheManaged", "true")
+        scope = {"ec2:CreateVpcEndpoint": [_svc], "ec2:DeleteVpcEndpoints": [_svc],
+                 "ec2:ModifyVpcEndpoint": [_managed("ResourceTag")],
+                 "ec2:CreateTags": [_managed("RequestTag"), ("StringEquals", "ec2:CreateAction", "CreateVpcEndpoint")]}
+        scoped = lambda st, needs: (st.get("Condition", {}).get("Bool", {}).get("aws:ViaAWSService") == "true"
+                                    and all(st["Condition"].get(op, {}).get(k) == v for op, k, v in needs))
+        for action, needs in scope.items():
+            check(any(scoped(st, needs) for st in matching(policy, "Allow", action, _vpce)),
+                  f"{fname}.json: ElastiCache calls {action} on its endpoint as this role: allow it via an AWS service, scoped by {needs}")
+            check(all(scoped(st, needs) for st in matching(policy, "Allow", action, "arn:aws:ec2:us-east-1:<ACCOUNT_ID>:vpc-endpoint/*")
                       if not own_tags(st.get("Condition", {}), "ResourceTag", environment)
                       and not own_tags(st.get("Condition", {}), "RequestTag", environment)),
-                  f"{fname}.json: {action} on untagged VPC endpoints only via an AWS service")
+                  f"{fname}.json: {action} on other VPC endpoints only via an AWS service, scoped by {needs}")
         for res in ("subnet/subnet-0123", "security-group/sg-0123", "vpc/vpc-0123"):
             arn = f"arn:aws:ec2:us-east-1:<ACCOUNT_ID>:{res}"
             check(allows_existing(policy, "ec2:CreateVpcEndpoint", arn, own_tags_),
