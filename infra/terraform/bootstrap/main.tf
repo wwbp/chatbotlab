@@ -204,7 +204,7 @@ data "aws_iam_openid_connect_provider" "github" {
 
 locals {
   envs  = ["production", "test"]
-  parts = ["permissions", "abac", "guardrails", "secrets"]
+  parts = ["permissions", "abac", "guardrails", "secrets", "edge"]
 
   # iam/<stem>.json becomes the policy <project_name>-terraform-<stem>.
   attachments = { for p in setproduct(local.envs, local.parts) : "apply-${p[0]}-${p[1]}" => p[0] }

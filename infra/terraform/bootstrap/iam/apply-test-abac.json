@@ -139,34 +139,6 @@
       }
     },
     {
-      "Sid": "TagOnCreateCloudFront",
-      "Effect": "Allow",
-      "Action": "cloudfront:TagResource",
-      "Resource": "arn:aws:cloudfront::<ACCOUNT_ID>:distribution/*",
-      "Condition": {
-        "StringEquals": {
-          "aws:RequestTag/Environment": "test",
-          "aws:RequestTag/Project": "<PREFIX>"
-        },
-        "Null": {
-          "aws:ResourceTag/Project": "true",
-          "aws:ResourceTag/Environment": "true"
-        },
-        "ForAllValues:StringLike": {
-          "aws:TagKeys": [
-            "Environment",
-            "ManagedBy",
-            "Name",
-            "Project",
-            "Purpose",
-            "Tier",
-            "aws:cloudformation:*",
-            "elasticbeanstalk:*"
-          ]
-        }
-      }
-    },
-    {
       "Sid": "TagOnCreateEc2",
       "Effect": "Allow",
       "Action": "ec2:CreateTags",
@@ -266,15 +238,19 @@
       }
     },
     {
-      "Sid": "RunInstancesOwnNetwork",
+      "Sid": "UseOwnNetwork",
       "Effect": "Allow",
       "Action": [
         "ec2:CreateLaunchTemplateVersion",
+        "ec2:CreateRouteTable",
+        "ec2:CreateSecurityGroup",
+        "ec2:CreateSubnet",
         "ec2:RunInstances"
       ],
       "Resource": [
         "arn:aws:ec2:*:<ACCOUNT_ID>:subnet/*",
-        "arn:aws:ec2:*:<ACCOUNT_ID>:security-group/*"
+        "arn:aws:ec2:*:<ACCOUNT_ID>:security-group/*",
+        "arn:aws:ec2:*:<ACCOUNT_ID>:vpc/*"
       ],
       "Condition": {
         "StringEquals": {
@@ -295,30 +271,6 @@
         "arn:aws:ec2:*:<ACCOUNT_ID>:volume/*",
         "arn:aws:ec2:*:<ACCOUNT_ID>:launch-template/*"
       ]
-    },
-    {
-      "Sid": "OwnCloudFrontFunctions",
-      "Effect": "Allow",
-      "Action": [
-        "cloudfront:CreateFunction",
-        "cloudfront:DeleteFunction",
-        "cloudfront:DescribeFunction",
-        "cloudfront:GetFunction",
-        "cloudfront:PublishFunction",
-        "cloudfront:TestFunction",
-        "cloudfront:UpdateFunction"
-      ],
-      "Resource": "arn:aws:cloudfront::<ACCOUNT_ID>:function/<PREFIX>-test-*"
-    },
-    {
-      "Sid": "CloudFrontOriginAccessControls",
-      "Effect": "Allow",
-      "Action": [
-        "cloudfront:CreateOriginAccessControl",
-        "cloudfront:DeleteOriginAccessControl",
-        "cloudfront:GetOriginAccessControl"
-      ],
-      "Resource": "arn:aws:cloudfront::<ACCOUNT_ID>:origin-access-control/*"
     }
   ]
 }

@@ -807,6 +807,14 @@ LIVE_SAMPLES = [
     *(f"arn:aws:s3:::{b}{suffix}" for b in ("bot.wwbp.org", "dev.bot.wwbp.org", "bot-avatar.wwbp.org",
                                             "dev.bot-avatar.wwbp.org") for suffix in ("", "/index.html")),
 ]
+# The live distributions' certificates. They carry no Project/Environment
+# tags, so TagOnCreateAcm could claim them and ManageOwnByTag then delete or
+# change them: the apply roles deny them by ID, in their own statement (the
+# boundaries, at the size limit, allow no ACM action at all).
+LIVE_CERTIFICATES = [
+    "arn:aws:acm:us-east-1:<ACCOUNT_ID>:certificate/96218d86-7ab6-41ac-ab19-ad31ec9c44c5",  # bot.wwbp.org, E2Q6P4TGU4GOC
+    "arn:aws:acm:us-east-1:<ACCOUNT_ID>:certificate/f466eac3-6c91-4c5e-bb03-cc6f9a95b37b",  # dev.bot.wwbp.org, E2XKRGQ6R0OG6W
+]
 OIDC_WRITES = [
     "iam:CreateOpenIDConnectProvider", "iam:DeleteOpenIDConnectProvider",
     "iam:UpdateOpenIDConnectProviderThumbprint", "iam:AddClientIDToOpenIDConnectProvider",
@@ -824,7 +832,11 @@ ENVIRONMENTS = ("test", "production")
 # roles reach them by tag (Environment / Project), not by name.
 TAG_SCOPED_SERVICES = {"ec2", "autoscaling", "elasticloadbalancing", "cloudformation", "cloudfront", "acm", "cloudwatch"}
 # Calls with no resource to tag: nothing narrower than "*" exists.
-UNTAGGABLE_ACTIONS = {"cloudwatch:PutMetricData"}
+# CloudFront's CreateFunction and CreateOriginAccessControl take no resource
+# (Service Authorization Reference), and carry no tags to condition on (origin
+# access controls cannot be tagged; aws_cloudfront_function sends none).
+# Creating one is harmless; updating and deleting stay name-scoped.
+UNTAGGABLE_ACTIONS = {"cloudwatch:PutMetricData", "cloudfront:CreateFunction", "cloudfront:CreateOriginAccessControl"}
 # Actions an aws:ResourceTag condition does not apply to (no resource type),
 # found in a tag-conditioned statement once (Access Analyzer).
 # DescribeLaunchConfigurations returns user data too, and also has no resource.
@@ -894,7 +906,7 @@ STAR_ALLOWLIST = {
     "elasticbeanstalk:DescribeE*", "elasticbeanstalk:DescribeI*", "elasticbeanstalk:DescribeP*",
     "elasticbeanstalk:List*", "elasticloadbalancing:Describe*", "iam:Get*", "iam:List*", "logs:Describe*",
     "rds:Describe*", "rds:ListTagsForResource", "route53:Get*", "route53:List*", "s3:ListAllMyBuckets", "sts:GetCallerIdentity",
-    "bedrock:InvokeModel*", "cloudwatch:PutMetricData",
+    "bedrock:InvokeModel*", "cloudwatch:PutMetricData", "cloudfront:CreateFunction", "cloudfront:CreateOriginAccessControl",
 }
 # Statements that may only appear tag-scoped (own aws:ResourceTag or
 # aws:RequestTag): writes to CloudFront distributions, which serve the live
@@ -916,7 +928,7 @@ ROLES = {
 # The managed policies each apply role carries, one file each (bootstrap/iam/
 # apply-<env>-<part>.json): one policy would exceed IAM's 6144 characters.
 # Every check below runs on the union of all of them.
-ROLE_PARTS = {"apply": ("permissions", "abac", "guardrails", "secrets")}
+ROLE_PARTS = {"apply": ("permissions", "abac", "guardrails", "secrets", "edge")}
 
 
 def boundary_arn(env_name):
@@ -1003,6 +1015,18 @@ def allows_tagged(policy, action, resource, tags):
 
 def denies(policy, action, resource):
     return any("Condition" not in st for st in matching(policy, "Deny", action, resource))
+
+
+def allows_existing(policy, action, resource, tags):
+    """allows_tagged(), for an existing resource a create names (the VPC a
+    subnet goes into): EC2 puts aws:RequestTag and aws:TagKeys in the request
+    context only for the resource being created (Service Authorization
+    Reference: CreateSubnet's vpc takes only aws:ResourceTag), so a statement
+    conditioned on them cannot grant it."""
+    usable = [st for st in policy["Statement"]
+              if not any(k.startswith(("aws:RequestTag/", "aws:TagKeys"))
+                         for entries in st.get("Condition", {}).values() for k in entries)]
+    return allows_tagged({"Statement": usable}, action, resource, tags)
 
 
 def sample_arns(env_name):
@@ -1127,17 +1151,21 @@ def tag_scope_problems(st, environment):
 
 # Tag-on-create without a CreateAction key: CloudFront's
 # CreateDistributionWithTags authorises TagResource on the new distribution,
-# which has no tags yet. The one statement allowed to match on missing tags
-# (Null aws:ResourceTag/...): exactly that action on distributions, with both
-# tags absent and its own request tags. Accepted residual (README): another
-# project's untagged distribution matches too.
+# and ACM's RequestCertificate AddTagsToCertificate on the new certificate,
+# which have no tags yet. The only statements allowed to match on missing tags
+# (Null aws:ResourceTag/...): exactly that action on that resource type, with
+# both tags absent and its own request tags. Accepted residual (README):
+# another project's untagged distribution or certificate matches too.
 CF_DISTRIBUTIONS = "arn:aws:cloudfront::<ACCOUNT_ID>:distribution/*"
+ACM_CERTIFICATES = "arn:aws:acm:*:<ACCOUNT_ID>:certificate/*"
+UNTAGGED_CREATES = {"cloudfront:TagResource": CF_DISTRIBUTIONS, "acm:AddTagsToCertificate": ACM_CERTIFICATES}
 
 
 def untagged_create_ok(st, environment):
     cond = st.get("Condition", {})
-    return (as_list(st.get("Action")) == ["cloudfront:TagResource"]
-            and as_list(st.get("Resource")) == [CF_DISTRIBUTIONS]
+    actions = as_list(st.get("Action"))
+    return (len(actions) == 1 and actions[0] in UNTAGGED_CREATES
+            and as_list(st.get("Resource")) == [UNTAGGED_CREATES[actions[0]]]
             and own_tags(cond, "RequestTag", environment) and tag_keys_limited(cond)
             and cond.get("Null") == {"aws:ResourceTag/Project": "true", "aws:ResourceTag/Environment": "true"})
 
@@ -1147,8 +1175,8 @@ def null_tag_problems(st, environment):
     nulls = [k for k in st.get("Condition", {}).get("Null", {}) if TAG_KEY.fullmatch(k)]
     if st.get("Effect") != "Allow" or not nulls or untagged_create_ok(st, environment):
         return []
-    return [f"an Allow on absent resource tags ({nulls}) is allowed only as cloudfront:TagResource on "
-            f"{CF_DISTRIBUTIONS} with Null true on both aws:ResourceTag/Project and aws:ResourceTag/Environment"]
+    return [f"an Allow on absent resource tags ({nulls}) is allowed only as {UNTAGGED_CREATES} (action on resource) "
+            f"with Null true on both aws:ResourceTag/Project and aws:ResourceTag/Environment"]
 
 
 _cf = {"Effect": "Allow", "Action": "cloudfront:TagResource", "Resource": CF_DISTRIBUTIONS,
@@ -1157,6 +1185,9 @@ _cf = {"Effect": "Allow", "Action": "cloudfront:TagResource", "Resource": CF_DIS
                      "ForAllValues:StringEquals": {"aws:TagKeys": ["Environment", "Project"]}}}
 for label, st, ok in (
     ("CloudFront tag-on-create", _cf, True),
+    ("ACM tag-on-create", {**_cf, "Action": "acm:AddTagsToCertificate", "Resource": ACM_CERTIFICATES}, True),
+    ("ACM tag-on-create on distributions", {**_cf, "Action": "acm:AddTagsToCertificate"}, False),
+    ("both actions in one statement", {**_cf, "Action": ["cloudfront:TagResource", "acm:AddTagsToCertificate"]}, False),
     ("the pattern on ec2:CreateTags", {**_cf, "Action": "ec2:CreateTags", "Resource": "*"}, False),
     ("the pattern on cloudfront:UpdateDistribution", {**_cf, "Action": "cloudfront:UpdateDistribution"}, False),
     ("only one Null key", {**_cf, "Condition": {**_cf["Condition"], "Null": {"aws:ResourceTag/Project": "true"}}}, False),
@@ -1403,6 +1434,10 @@ for name, policy in policies.items():
     # groups, the awseb-e-* CloudFormation stacks).
     missing = sorted(arn for arn in LIVE_SAMPLES if not denies(policy, "*", arn))
     check(not missing, f"{fname}.json: must deny everything on the live resources; missing {missing}")
+    if kind == "boundary":
+        for live in LIVE_CERTIFICATES:
+            check(not matching(policy, "Allow", "acm:DeleteCertificate", live),
+                  f"{fname}.json: must allow no ACM change on the live certificate {live}")
     tag_denies = [
         st for st in policy["Statement"]
         if st.get("Effect") == "Deny" and as_list(st.get("Action")) == ["*"] and as_list(st.get("Resource")) == ["*"]
@@ -1511,6 +1546,90 @@ for name, policy in policies.items():
               f"{fname}.json: must not allow cloudfront:TagResource on another project's tagged distribution")
         for live in [a for a in LIVE_SAMPLES if ":distribution/" in a]:
             check(denies(policy, "cloudfront:TagResource", live), f"{fname}.json: must deny cloudfront:TagResource on {live}")
+        # RequestCertificate with tags (default_tags) authorises
+        # acm:AddTagsToCertificate on the new certificate, which has no tags
+        # yet: the same pattern and the same accepted residual as CloudFront.
+        _cert = "arn:aws:acm:us-east-1:<ACCOUNT_ID>:certificate/0a1b2c3d"
+        check(allows_tagged(policy, "acm:AddTagsToCertificate", _cert, {}),
+              f"{fname}.json: must allow acm:AddTagsToCertificate on a new (untagged) certificate, with its own tags")
+        check(not allows_tagged(policy, "acm:AddTagsToCertificate", _cert, {"Project": "meetlab"}),
+              f"{fname}.json: must not allow acm:AddTagsToCertificate on another project's tagged certificate")
+        for live in LIVE_CERTIFICATES:
+            for action in ("acm:AddTagsToCertificate", "acm:DeleteCertificate", "acm:RemoveTagsFromCertificate",
+                           "acm:UpdateCertificateOptions"):
+                check(denies(policy, action, live), f"{fname}.json: must deny {action} on the live certificate {live}")
+
+        # Every call the AWS provider (v6.43.0) makes on plan and refresh, for
+        # every data source and resource in infra/terraform/*.tf (both
+        # environments, migration_window and WAF included). A missing one
+        # fails the first plan, as ec2:GetManagedPrefixListEntries did
+        # (data.aws_ec2_managed_prefix_list.cloudfront, an AWS-managed list).
+        own, own_tags_ = sample_arns(environment), {"Project": "<PREFIX>", "Environment": environment}
+        p, a = f"<PREFIX>-{environment}", "<ACCOUNT_ID>"
+        rds_ = lambda r: f"arn:aws:rds:us-east-1:{a}:{r}"
+        plan_reads = [
+            ("sts:GetCallerIdentity", "*"),
+            ("s3:GetObject", own["state"]),
+            ("route53:ListHostedZones", "*"),
+            *((x, "arn:aws:route53:::hostedzone/<ZONE_ID>") for x in ("route53:GetHostedZone", "route53:ListResourceRecordSets", "route53:ListTagsForResource")),
+            ("route53:GetChange", "arn:aws:route53:::change/C0123"),
+            ("ec2:DescribeManagedPrefixLists", "*"),
+            ("ec2:GetManagedPrefixListEntries", "arn:aws:ec2:us-east-1:aws:prefix-list/pl-3b927c52"),
+            *((f"ec2:Describe{x}", "*") for x in ("Vpcs", "VpcAttribute", "Subnets", "RouteTables", "NetworkAcls",
+                                                  "SecurityGroups", "SecurityGroupRules", "InternetGateways",
+                                                  "NetworkInterfaces", "VpcEndpoints")),
+            *((x, f"arn:aws:acm:us-east-1:{a}:certificate/0a1b2c3d") for x in ("acm:DescribeCertificate", "acm:ListTagsForCertificate")),
+            *((x, own["cache"]) for x in ("elasticache:DescribeServerlessCaches", "elasticache:ListTagsForResource")),
+            ("cloudfront:GetOriginAccessControl", f"arn:aws:cloudfront::{a}:origin-access-control/E1OAC"),
+            *((x, f"arn:aws:cloudfront::{a}:function/{p}-spa-router") for x in ("cloudfront:DescribeFunction", "cloudfront:GetFunction")),
+            *((x, f"arn:aws:cloudfront::{a}:distribution/EOWN") for x in ("cloudfront:GetDistribution", "cloudfront:ListTagsForResource")),
+            *((x, f"arn:aws:s3:::{p}-{b}") for b in ("frontend", "data") for x in (
+                "s3:ListBucket", "s3:GetBucketPolicy", "s3:GetBucketAcl", "s3:GetBucketCORS", "s3:GetBucketWebsite",
+                "s3:GetBucketVersioning", "s3:GetAccelerateConfiguration", "s3:GetBucketRequestPayment",
+                "s3:GetBucketLogging", "s3:GetLifecycleConfiguration", "s3:GetReplicationConfiguration",
+                "s3:GetEncryptionConfiguration", "s3:GetBucketObjectLockConfiguration", "s3:GetBucketTagging",
+                "s3:GetBucketPublicAccessBlock")),
+            ("elasticbeanstalk:ListAvailableSolutionStacks",
+             "arn:aws:elasticbeanstalk:us-east-1::solutionstack/64bit Amazon Linux 2023 v4.7.0 running Docker"),
+            *((x, own["eb-app"]) for x in ("elasticbeanstalk:DescribeApplications", "elasticbeanstalk:ListTagsForResource")),
+            *((f"elasticbeanstalk:{x}", own["eb-env"]) for x in ("DescribeEnvironments", "DescribeConfigurationSettings",
+                                                               "DescribeEnvironmentResources", "DescribeEvents", "ListTagsForResource")),
+            *((x, rds_(f"pg:{p}-{g}")) for g in ("mysql84", "migration-source-mysql80") for x in (
+                "rds:DescribeDBParameterGroups", "rds:DescribeDBParameters", "rds:ListTagsForResource")),
+            ("rds:DescribeDBSubnetGroups", rds_(f"subgrp:{p}-database-subnet-group")),
+            *(("rds:DescribeDBInstances", rds_(f"db:{p}-{d}")) for d in ("database", "migration-source")),
+            ("rds:DescribeDBSnapshots", rds_(f"snapshot:{p}-migration-source-20261201-1000")),
+            *((f"iam:{x}", own["role"]) for x in ("GetRole", "ListRolePolicies", "GetRolePolicy", "ListAttachedRolePolicies",
+                                                 "ListInstanceProfilesForRole", "ListRoleTags")),
+            *((f"iam:{x}", f"arn:aws:iam::{a}:instance-profile/{p}-eb-instance-profile")
+              for x in ("GetInstanceProfile", "ListInstanceProfileTags")),
+            *((x, own["secret"]) for x in ("secretsmanager:DescribeSecret", "secretsmanager:GetResourcePolicy")),
+            *((x, f"arn:aws:wafv2:us-east-1:{a}:global/webacl/{p}-edge/0a1b") for x in ("wafv2:GetWebACL", "wafv2:ListTagsForResource")),
+            ("logs:DescribeLogGroups", "*"),
+            ("logs:ListTagsForResource", f"arn:aws:logs:us-east-1:{a}:log-group:/aws/elasticbeanstalk/{p}-migration-runner"),
+        ]
+        for action, arn in plan_reads:
+            check(allows_tagged(policy, action, arn, own_tags_),
+                  f"{fname}.json: a plan reads {action} on {arn}; it must be allowed")
+        # ...but never the EC2 reads that return secrets or console contents.
+        for action in ("ec2:GetPasswordData", "ec2:GetConsoleOutput", "ec2:GetConsoleScreenshot", "ec2:GetLaunchTemplateData"):
+            for arn in ("*", "arn:aws:ec2:us-east-1:<ACCOUNT_ID>:instance/i-0123"):
+                check(not matching(policy, "Allow", action, arn), f"{fname}.json: must not allow {action}")
+
+        # Calls that take no resource (Service Authorization Reference: no
+        # resource type) are granted only by an Allow on "*"; one on a named
+        # ARN never matches them.
+        for action in ("cloudfront:CreateFunction", "cloudfront:CreateOriginAccessControl"):
+            check(allows_existing(policy, action, "*", {}),
+                  f"{fname}.json: {action} takes no resource and carries no tags: it needs an Allow on '*' with no tag condition")
+        # Creating a subnet, route table or security group is authorised on
+        # the VPC too, with its tags only (no aws:RequestTag there).
+        _vpc = "arn:aws:ec2:us-east-1:<ACCOUNT_ID>:vpc/vpc-0123"
+        for action in ("ec2:CreateSubnet", "ec2:CreateRouteTable", "ec2:CreateSecurityGroup"):
+            check(allows_existing(policy, action, _vpc, own_tags_),
+                  f"{fname}.json: {action} is authorised on the VPC by its tags: allow it on its own tagged VPC")
+            for tags in ({}, {"Project": "meetlab", "Environment": environment}):
+                check(not allows_existing(policy, action, _vpc, tags), f"{fname}.json: must not allow {action} in a VPC tagged {tags}")
     if kind == "apply":
         check(not allows(policy, "s3:GetObject", "arn:aws:s3:::someone-elses-bucket/key"),
               f"{fname}.json: must not read objects in buckets that are not its own")
