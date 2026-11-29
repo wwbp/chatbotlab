@@ -807,6 +807,14 @@ LIVE_SAMPLES = [
     *(f"arn:aws:s3:::{b}{suffix}" for b in ("bot.wwbp.org", "dev.bot.wwbp.org", "bot-avatar.wwbp.org",
                                             "dev.bot-avatar.wwbp.org") for suffix in ("", "/index.html")),
 ]
+# The live distributions' certificates. They carry no Project/Environment
+# tags, so TagOnCreateAcm could claim them and ManageOwnByTag then delete or
+# change them: the apply roles deny them by ID, in their own statement (the
+# boundaries, at the size limit, allow no ACM action at all).
+LIVE_CERTIFICATES = [
+    "arn:aws:acm:us-east-1:<ACCOUNT_ID>:certificate/96218d86-7ab6-41ac-ab19-ad31ec9c44c5",  # bot.wwbp.org, E2Q6P4TGU4GOC
+    "arn:aws:acm:us-east-1:<ACCOUNT_ID>:certificate/f466eac3-6c91-4c5e-bb03-cc6f9a95b37b",  # dev.bot.wwbp.org, E2XKRGQ6R0OG6W
+]
 OIDC_WRITES = [
     "iam:CreateOpenIDConnectProvider", "iam:DeleteOpenIDConnectProvider",
     "iam:UpdateOpenIDConnectProviderThumbprint", "iam:AddClientIDToOpenIDConnectProvider",
@@ -1426,6 +1434,10 @@ for name, policy in policies.items():
     # groups, the awseb-e-* CloudFormation stacks).
     missing = sorted(arn for arn in LIVE_SAMPLES if not denies(policy, "*", arn))
     check(not missing, f"{fname}.json: must deny everything on the live resources; missing {missing}")
+    if kind == "boundary":
+        for live in LIVE_CERTIFICATES:
+            check(not matching(policy, "Allow", "acm:DeleteCertificate", live),
+                  f"{fname}.json: must allow no ACM change on the live certificate {live}")
     tag_denies = [
         st for st in policy["Statement"]
         if st.get("Effect") == "Deny" and as_list(st.get("Action")) == ["*"] and as_list(st.get("Resource")) == ["*"]
@@ -1542,6 +1554,10 @@ for name, policy in policies.items():
               f"{fname}.json: must allow acm:AddTagsToCertificate on a new (untagged) certificate, with its own tags")
         check(not allows_tagged(policy, "acm:AddTagsToCertificate", _cert, {"Project": "meetlab"}),
               f"{fname}.json: must not allow acm:AddTagsToCertificate on another project's tagged certificate")
+        for live in LIVE_CERTIFICATES:
+            for action in ("acm:AddTagsToCertificate", "acm:DeleteCertificate", "acm:RemoveTagsFromCertificate",
+                           "acm:UpdateCertificateOptions"):
+                check(denies(policy, action, live), f"{fname}.json: must deny {action} on the live certificate {live}")
 
         # Every call the AWS provider (v6.43.0) makes on plan and refresh, for
         # every data source and resource in infra/terraform/*.tf (both
@@ -1604,7 +1620,8 @@ for name, policy in policies.items():
         # resource type) are granted only by an Allow on "*"; one on a named
         # ARN never matches them.
         for action in ("cloudfront:CreateFunction", "cloudfront:CreateOriginAccessControl"):
-            check(allows(policy, action, "*"), f"{fname}.json: {action} takes no resource: it needs an Allow on '*'")
+            check(allows_existing(policy, action, "*", {}),
+                  f"{fname}.json: {action} takes no resource and carries no tags: it needs an Allow on '*' with no tag condition")
         # Creating a subnet, route table or security group is authorised on
         # the VPC too, with its tags only (no aws:RequestTag there).
         _vpc = "arn:aws:ec2:us-east-1:<ACCOUNT_ID>:vpc/vpc-0123"
