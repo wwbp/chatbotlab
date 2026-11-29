@@ -351,7 +351,12 @@ Residual risks, accepted for now:
   The same holds for **ACM tag-on-create** (`TagOnCreateAcm`): RequestCertificate
   with tags authorises `acm:AddTagsToCertificate` on the new, untagged
   certificate, so an untagged certificate of another project could be adopted
-  and then deleted if nothing uses it (one in use cannot be deleted).
+  and then deleted if nothing uses it (one in use cannot be deleted). The live
+  distributions' two certificates are denied by ID (`DenyHandBuiltLiveCertificates`).
+- **`cloudfront:CreateFunction` and `CreateOriginAccessControl` on `*`** (they
+  take no resource): either role may create a function under the other
+  environment's name or use up account-wide CloudFront quotas. Availability
+  only: a function does nothing until attached to a distribution the role owns.
 - **Verify at the first test apply** that the launch-template user-data Deny
   (`DenyOwnLaunchTemplateDataReads`, `aws:ViaAWSService = false`) does not
   block Elastic Beanstalk or CloudFormation; an AccessDenied on

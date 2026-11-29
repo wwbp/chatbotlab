@@ -60,6 +60,15 @@
       }
     },
     {
+      "Sid": "DenyHandBuiltLiveCertificates",
+      "Effect": "Deny",
+      "Action": "acm:*",
+      "Resource": [
+        "arn:aws:acm:*:*:certificate/96218d86-7ab6-41ac-ab19-ad31ec9c44c5",
+        "arn:aws:acm:*:*:certificate/f466eac3-6c91-4c5e-bb03-cc6f9a95b37b"
+      ]
+    },
+    {
       "Sid": "DenyOidcProviderChanges",
       "Effect": "Deny",
       "Action": "iam:*OpenIDConnectProvider*",
