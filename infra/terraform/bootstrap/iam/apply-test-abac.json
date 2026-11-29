@@ -245,6 +245,8 @@
         "ec2:CreateRouteTable",
         "ec2:CreateSecurityGroup",
         "ec2:CreateSubnet",
+        "ec2:CreateVpcEndpoint",
+        "ec2:ModifyVpcEndpoint",
         "ec2:RunInstances"
       ],
       "Resource": [
