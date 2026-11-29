@@ -144,6 +144,52 @@
         "cloudfront:GetOriginAccessControl"
       ],
       "Resource": "arn:aws:cloudfront::<ACCOUNT_ID>:origin-access-control/*"
+    },
+    {
+      "Sid": "ElasticBeanstalkLaunchTemplates",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateLaunchTemplate*",
+        "ec2:DeleteLaunchTemplate*"
+      ],
+      "Resource": "arn:aws:ec2:*:<ACCOUNT_ID>:launch-template/*"
+    },
+    {
+      "Sid": "ElasticBeanstalkAlarms",
+      "Effect": "Allow",
+      "Action": [
+        "cloudwatch:DeleteAlarms",
+        "cloudwatch:PutMetricAlarm"
+      ],
+      "Resource": "arn:aws:cloudwatch:*:<ACCOUNT_ID>:alarm:awseb-*"
+    },
+    {
+      "Sid": "TagOnCreateAlarms",
+      "Effect": "Allow",
+      "Action": "cloudwatch:TagResource",
+      "Resource": "arn:aws:cloudwatch:*:<ACCOUNT_ID>:alarm:awseb-*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Environment": "test",
+          "aws:RequestTag/Project": "<PREFIX>"
+        },
+        "Null": {
+          "aws:ResourceTag/Project": "true",
+          "aws:ResourceTag/Environment": "true"
+        },
+        "ForAllValues:StringLike": {
+          "aws:TagKeys": [
+            "Environment",
+            "ManagedBy",
+            "Name",
+            "Project",
+            "Purpose",
+            "Tier",
+            "aws:cloudformation:*",
+            "elasticbeanstalk:*"
+          ]
+        }
+      }
     }
   ]
 }

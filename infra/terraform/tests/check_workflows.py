@@ -1158,7 +1158,9 @@ def tag_scope_problems(st, environment):
 # another project's untagged distribution or certificate matches too.
 CF_DISTRIBUTIONS = "arn:aws:cloudfront::<ACCOUNT_ID>:distribution/*"
 ACM_CERTIFICATES = "arn:aws:acm:*:<ACCOUNT_ID>:certificate/*"
-UNTAGGED_CREATES = {"cloudfront:TagResource": CF_DISTRIBUTIONS, "acm:AddTagsToCertificate": ACM_CERTIFICATES}
+EB_ALARMS = "arn:aws:cloudwatch:*:<ACCOUNT_ID>:alarm:awseb-*"
+UNTAGGED_CREATES = {"cloudfront:TagResource": CF_DISTRIBUTIONS, "acm:AddTagsToCertificate": ACM_CERTIFICATES,
+                    "cloudwatch:TagResource": EB_ALARMS}
 
 
 def untagged_create_ok(st, environment):
@@ -1652,6 +1654,31 @@ for name, policy in policies.items():
                   f"{fname}.json: ec2:CreateVpcEndpoint is authorised on its own tagged {res.split('/')[0]}: allow it")
             check(not allows_existing(policy, "ec2:CreateVpcEndpoint", arn, {"Project": "meetlab", "Environment": environment}),
                   f"{fname}.json: must not allow ec2:CreateVpcEndpoint in another project's {res.split('/')[0]}")
+        # Elastic Beanstalk creates the environment's launch template without
+        # tags (and checks CreateLaunchTemplate itself, untagged), so the
+        # second test apply failed on ec2:CreateLaunchTemplate. AWS's standard
+        # AdministratorAccess-AWSElasticBeanstalk grants exactly
+        # ec2:CreateLaunchTemplate* and ec2:DeleteLaunchTemplate* without a
+        # condition; the role mirrors that, on launch templates only.
+        _lt = "arn:aws:ec2:us-east-1:<ACCOUNT_ID>:launch-template/lt-0123"
+        for action in ("ec2:CreateLaunchTemplate", "ec2:CreateLaunchTemplateVersion",
+                       "ec2:DeleteLaunchTemplate", "ec2:DeleteLaunchTemplateVersions"):
+            check(allows_existing(policy, action, _lt, {}),
+                  f"{fname}.json: Elastic Beanstalk's launch template has no tags: allow {action} on it (as AWS's EB policy does)")
+        # Its two CloudWatch alarms (awseb-<env>-stack-AWSEBCloudwatchAlarmHigh/Low),
+        # as AWS's EB policy grants them (alarm:awseb-*), plus TagResource
+        # for the stack tags they carry.
+        _alarm = "arn:aws:cloudwatch:us-east-1:<ACCOUNT_ID>:alarm:awseb-e-abc123-stack-AWSEBCloudwatchAlarmHigh-X1"
+        for action in ("cloudwatch:PutMetricAlarm", "cloudwatch:DeleteAlarms", "cloudwatch:TagResource"):
+            ok = (allows_tagged(policy, action, _alarm, {}) and not allows_tagged(policy, action, _alarm, {"Project": "meetlab"})
+                  if action == "cloudwatch:TagResource" else allows_existing(policy, action, _alarm, {}))
+            check(ok, f"{fname}.json: Elastic Beanstalk creates {_alarm}: allow {action}"
+                      + (" (tag-on-create, own tags only)" if action == "cloudwatch:TagResource" else ""))
+            check(not allows(policy, action, "arn:aws:cloudwatch:us-east-1:<ACCOUNT_ID>:alarm:meetlab-cpu"),
+                  f"{fname}.json: {action} only on Elastic Beanstalk's awseb-* alarms")
+        check(not allows(policy, "ec2:ModifyLaunchTemplate", _lt) or allows_tagged(policy, "ec2:ModifyLaunchTemplate", _lt, own_tags_)
+              and not allows_existing(policy, "ec2:ModifyLaunchTemplate", _lt, {}),
+              f"{fname}.json: ec2:ModifyLaunchTemplate (default version) stays on its own tagged templates")
         # Calls that take no resource (Service Authorization Reference: no
         # resource type) are granted only by an Allow on "*"; one on a named
         # ARN never matches them.

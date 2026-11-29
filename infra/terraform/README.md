@@ -341,6 +341,15 @@ Residual risks, accepted for now:
   AWS's `ElastiCacheServiceRolePolicy`. Another project's ElastiCache Serverless
   endpoint could be deleted this way only through a cache call, and the role
   can only call its own caches.
+- **Elastic Beanstalk launch templates and alarms** (edge policy): Elastic
+  Beanstalk creates its launch template without tags, so the apply role has
+  AWS's standard grant (`AdministratorAccess-AWSElasticBeanstalk`):
+  `ec2:CreateLaunchTemplate*` and `ec2:DeleteLaunchTemplate*` on any launch
+  template, and alarm create/delete on `awseb-*`. A malicious approved run
+  could delete another project's launch template or `awseb-*` alarm, or add a
+  version to one (not make it the default: no `ModifyLaunchTemplate`). The
+  rest of that AWS policy (all databases, all `elasticbeanstalk-*` buckets)
+  is deliberately not granted. Separate AWS accounts remove this.
 - The boundaries (at the 6144-character limit) do not restrict which subnets
   and security groups the stack's own roles launch instances into; the
   apply roles do. Production/test crossing is still refused by the tag Deny.
