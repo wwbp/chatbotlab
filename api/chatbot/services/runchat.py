@@ -87,6 +87,10 @@ async def _db_call(fn, *args, **kwargs):
 
 _MOCK_LLM = os.getenv("MOCK_LLM", "false").lower() == "true"
 _MOCK_LLM_P50_MS = int(os.getenv("MOCK_LLM_P50_MS", "900"))
+# The mock's reply; the e2e stack sets several sentences to get several chunks.
+_MOCK_LLM_REPLY = os.getenv(
+    "MOCK_LLM_REPLY", "This is a mock response for load testing."
+)
 
 
 async def save_chat_to_db(
@@ -320,7 +324,7 @@ async def run_chat_round(bot_name, conversation_id, participant_id, message):
         # Redis, DB reads/writes, and all other infrastructure are still exercised.
         _delay = random.lognormvariate(math.log(_MOCK_LLM_P50_MS), 0.4) / 1000
         await asyncio.sleep(_delay)
-        response_text = "This is a mock response for load testing."
+        response_text = _MOCK_LLM_REPLY
     else:
         engine = get_or_create_engine_from_model(bot.ai_model, engine_instances)
         response_text = await kani_reply(

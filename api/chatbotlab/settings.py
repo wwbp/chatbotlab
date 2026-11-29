@@ -370,6 +370,9 @@ DEFAULT_FROM_EMAIL = os.getenv(
 # Where the "Log in" link after a password reset goes; Django's default
 # /accounts/login/ would land on the SPA.
 LOGIN_URL = "admin:login"
+# Invite and reset links expire after 3 days; the emails say so. Django's
+# default, set here so a change is deliberate.
+PASSWORD_RESET_TIMEOUT = 3 * 24 * 60 * 60
 
 # Environment settings
 BACKEND_ENVIRONMENT = os.getenv("BACKEND_ENVIRONMENT", "production")
