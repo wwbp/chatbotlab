@@ -361,9 +361,9 @@ Residual risks, accepted for now:
   the account keeps files in `elasticbeanstalk-<region>-<account>`, and
   Elastic Beanstalk keeps each environment's files in
   `resources/environments/e-<random id>/`. The apply role may read, write and
-  delete in those folders, and put the bucket policy, only through an AWS
-  service acting for the role (`aws:ViaAWSService`), never directly. The ids
-  are random, so the folders cannot be told apart by name: a malicious approved run could ask
+  delete in those folders, and put the bucket policy, only through Elastic
+  Beanstalk (`aws:CalledVia`), never directly. The ids are random, so the
+  folders cannot be told apart by name: a malicious approved run could ask
   Elastic Beanstalk to deploy a file from another environment's folder into
   its own environment (and so read that application's deployed code), or to
   delete one (the bucket has no versioning). That reaches other projects and,
