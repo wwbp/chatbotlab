@@ -357,6 +357,33 @@ Residual risks, accepted for now:
   environment's traffic elsewhere). The rest of that AWS policy (all
   databases, all `elasticbeanstalk-*` buckets) is deliberately not granted.
   Separate AWS accounts remove this.
+- **Elastic Beanstalk's shared bucket** (edge policy): every application in
+  the account keeps files in `elasticbeanstalk-<region>-<account>`, and
+  Elastic Beanstalk keeps each environment's files in
+  `resources/environments/e-<random id>/`. The apply role may read, write and
+  delete in those folders, and put the bucket policy, only through Elastic
+  Beanstalk (`aws:CalledVia`), never directly. The ids are random, so the
+  folders cannot be told apart by name: a malicious approved run could ask
+  Elastic Beanstalk to deploy a file from another environment's folder into
+  its own environment (and so read that application's deployed code), or to
+  delete one (the bucket has no versioning). That reaches other projects and,
+  from the test role, production. The live ChatbotLab folders are denied by
+  environment id. Not granted at all: the other applications' source bundles
+  (`<application>/`), every environment's logs
+  (`resources/environments/logs/`) and saved configurations
+  (`resources/templates/`). Separate AWS accounts remove this.
+- **Reads of an Elastic Beanstalk stack that does not exist yet** (edge
+  policy): allowed on `stack/awseb-*` only while the stack has no
+  `elasticbeanstalk:environment-id` tag. This relies on CloudFormation
+  giving the stack's tags to IAM on every read, as the Service Authorization
+  Reference lists. Not yet confirmed against a real stack with the role
+  itself: an administrator should confirm that `DescribeStackResource` and
+  `GetTemplate` on another environment's stack are refused.
+- **Launch check without tags** (edge policy): Auto Scaling dry-runs
+  `ec2:RunInstances` without tags when it creates the group, so the role may
+  run an instance from a launch template without tagging it. Only in its own
+  subnets and security groups; an untagged instance would have to be removed
+  by an administrator.
 - The boundaries (at the 6144-character limit) do not restrict which subnets
   and security groups the stack's own roles launch instances into; the
   apply roles do. Production/test crossing is still refused by the tag Deny.

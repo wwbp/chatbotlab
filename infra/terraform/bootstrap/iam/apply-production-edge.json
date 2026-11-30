@@ -211,6 +211,69 @@
           "aws:ResourceTag/Project": "<PREFIX>"
         }
       }
+    },
+    {
+      "Sid": "ElasticBeanstalkStackNotYetCreated",
+      "Effect": "Allow",
+      "Action": [
+        "cloudformation:Describe*",
+        "cloudformation:GetTemplate",
+        "cloudformation:List*"
+      ],
+      "Resource": "arn:aws:cloudformation:*:<ACCOUNT_ID>:stack/awseb-*",
+      "Condition": {
+        "Null": {
+          "aws:ResourceTag/elasticbeanstalk:environment-id": "true"
+        }
+      }
+    },
+    {
+      "Sid": "ElasticBeanstalkLaunchConfigurationCheck",
+      "Effect": "Allow",
+      "Action": [
+        "autoscaling:CreateLaunchConfiguration",
+        "autoscaling:DeleteLaunchConfiguration"
+      ],
+      "Resource": "arn:aws:autoscaling:*:<ACCOUNT_ID>:launchConfiguration:*:launchConfigurationName/eb-*"
+    },
+    {
+      "Sid": "AutoScalingLaunchCheck",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:*:<ACCOUNT_ID>:instance/*",
+      "Condition": {
+        "ArnLike": {
+          "ec2:LaunchTemplate": "arn:aws:ec2:*:<ACCOUNT_ID>:launch-template/*"
+        }
+      }
+    },
+    {
+      "Sid": "ElasticBeanstalkBucketPolicy",
+      "Effect": "Allow",
+      "Action": "s3:PutBucketPolicy",
+      "Resource": "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>",
+      "Condition": {
+        "ForAnyValue:StringEquals": {
+          "aws:CalledVia": "elasticbeanstalk.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "ElasticBeanstalkEnvironmentFiles",
+      "Effect": "Allow",
+      "Action": [
+        "s3:DeleteObject",
+        "s3:GetObject",
+        "s3:GetObjectAcl",
+        "s3:PutObject",
+        "s3:PutObjectAcl"
+      ],
+      "Resource": "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/resources/environments/e-*",
+      "Condition": {
+        "ForAnyValue:StringEquals": {
+          "aws:CalledVia": "elasticbeanstalk.amazonaws.com"
+        }
+      }
     }
   ]
 }

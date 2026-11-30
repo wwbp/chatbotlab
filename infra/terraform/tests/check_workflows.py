@@ -793,6 +793,11 @@ OIDC_ARN = f"arn:aws:iam::<ACCOUNT_ID>:oidc-provider/{OIDC}"
 STATE_BUCKET = "arn:aws:s3:::<PREFIX>-tfstate-<ACCOUNT_ID>"
 EB_BUCKET = "arn:aws:s3:::elasticbeanstalk-us-east-1-<ACCOUNT_ID>"
 LIVE_EB_ENVIRONMENTS = {"humanlikebot-env", "humanlike-bot-development-env"}
+# Their folders in the shared bucket (resources/environments/<environment id>/).
+LIVE_EB_ENVIRONMENT_IDS = ("e-hi2xupzzmm", "e-mfxtjckzpm")
+# A grant only Elastic Beanstalk can use, acting for the role (aws:CalledVia).
+via_eb = lambda st: (st.get("Condition", {}).get("ForAnyValue:StringEquals", {}).get("aws:CalledVia")
+                     == "elasticbeanstalk.amazonaws.com")
 # One ARN of each live resource, as AWS would see it in a request.
 LIVE_SAMPLES = [
     "arn:aws:elasticbeanstalk:us-east-1:<ACCOUNT_ID>:application/humanlikebot",
@@ -1172,10 +1177,23 @@ def untagged_create_ok(st, environment):
             and cond.get("Null") == {"aws:ResourceTag/Project": "true", "aws:ResourceTag/Environment": "true"})
 
 
+# Elastic Beanstalk asks CloudFormation about its stack before creating it
+# (DescribeStacks on stack/awseb-<environment id>-stack). No stack, no tags:
+# read-only calls, on a stack without the environment-id tag that every
+# Elastic Beanstalk stack is created with.
+EB_STACKS = "arn:aws:cloudformation:*:<ACCOUNT_ID>:stack/awseb-*"
+EB_STACK_READS = ["cloudformation:Describe*", "cloudformation:GetTemplate", "cloudformation:List*"]
+
+
+def stack_not_yet_created_ok(st):
+    return (as_list(st.get("Action")) == EB_STACK_READS and as_list(st.get("Resource")) == [EB_STACKS]
+            and st.get("Condition") == {"Null": {"aws:ResourceTag/elasticbeanstalk:environment-id": "true"}})
+
+
 def null_tag_problems(st, environment):
     """An Allow matching on absent resource tags anywhere but the one exception."""
     nulls = [k for k in st.get("Condition", {}).get("Null", {}) if TAG_KEY.fullmatch(k)]
-    if st.get("Effect") != "Allow" or not nulls or untagged_create_ok(st, environment):
+    if st.get("Effect") != "Allow" or not nulls or untagged_create_ok(st, environment) or stack_not_yet_created_ok(st):
         return []
     return [f"an Allow on absent resource tags ({nulls}) is allowed only as {UNTAGGED_CREATES} (action on resource) "
             f"with Null true on both aws:ResourceTag/Project and aws:ResourceTag/Environment"]
@@ -1192,6 +1210,15 @@ for label, st, ok in (
     ("both actions in one statement", {**_cf, "Action": ["cloudfront:TagResource", "acm:AddTagsToCertificate"]}, False),
     ("the pattern on ec2:CreateTags", {**_cf, "Action": "ec2:CreateTags", "Resource": "*"}, False),
     ("the pattern on cloudfront:UpdateDistribution", {**_cf, "Action": "cloudfront:UpdateDistribution"}, False),
+    ("reads of a stack Elastic Beanstalk has not created yet",
+     {"Effect": "Allow", "Action": EB_STACK_READS, "Resource": EB_STACKS,
+      "Condition": {"Null": {"aws:ResourceTag/elasticbeanstalk:environment-id": "true"}}}, True),
+    ("a write on such a stack",
+     {"Effect": "Allow", "Action": EB_STACK_READS + ["cloudformation:DeleteStack"], "Resource": EB_STACKS,
+      "Condition": {"Null": {"aws:ResourceTag/elasticbeanstalk:environment-id": "true"}}}, False),
+    ("such reads on every stack",
+     {"Effect": "Allow", "Action": EB_STACK_READS, "Resource": "arn:aws:cloudformation:*:<ACCOUNT_ID>:stack/*",
+      "Condition": {"Null": {"aws:ResourceTag/elasticbeanstalk:environment-id": "true"}}}, False),
     ("only one Null key", {**_cf, "Condition": {**_cf["Condition"], "Null": {"aws:ResourceTag/Project": "true"}}}, False),
 ):
     check(bool(null_tag_problems(st, "test")) != ok,
@@ -1498,8 +1525,12 @@ for name, policy in policies.items():
         # Known limit: no room in the boundary for a tag scope on subnets and
         # security groups (the apply roles have one).
         samples = [x for x in samples if not x[1].endswith(("sg-meetlab-db", "subnet-meetlab"))]
+    # Every Elastic Beanstalk stack carries its environment id as a tag (seen
+    # on all six in the account, 2026-11-30).
     for action, arn in samples:
-        check(not allows_untagged(policy, action, arn, environment),
+        reached = (allows_tagged(policy, action, arn, {"elasticbeanstalk:environment-id": "e-meet123"})
+                   if ":stack/awseb-" in arn else allows_untagged(policy, action, arn, environment))
+        check(not reached,
               f"{fname}.json: must not allow {action} on another project's {arn}")
 
     for st in policy["Statement"]:
@@ -1697,6 +1728,85 @@ for name, policy in policies.items():
                       + (" (tag-on-create, own tags only)" if action == "cloudwatch:TagResource" else ""))
             check(not allows(policy, action, "arn:aws:cloudwatch:us-east-1:<ACCOUNT_ID>:alarm:meetlab-cpu"),
                   f"{fname}.json: {action} only on Elastic Beanstalk's awseb-* alarms")
+        # Discovery run (2026-11-30): the test stack was built once with AWS's
+        # standard AdministratorAccess-AWSElasticBeanstalk attached, and
+        # CloudTrail showed the calls only that policy allowed. Granted here,
+        # each as narrowly as AWS's policy or narrower.
+        # Elastic Beanstalk asks CloudFormation about its awseb-* stack before
+        # the stack (and so its tags) exists, and reads its template once it
+        # does. Another environment's stack (its metadata holds environment
+        # variables) carries the environment-id tag and stays out of reach.
+        _stack = "arn:aws:cloudformation:us-east-1:<ACCOUNT_ID>:stack/awseb-e-abc123-stack/0a1b"
+        for action in ("cloudformation:DescribeStacks", "cloudformation:DescribeStackResource",
+                       "cloudformation:DescribeStackResources", "cloudformation:DescribeStackEvents",
+                       "cloudformation:ListStackResources", "cloudformation:GetTemplate"):
+            check(allows_existing(policy, action, _stack, {}),
+                  f"{fname}.json: Elastic Beanstalk reads its stack before it exists: allow {action} on stack/awseb-*")
+            check(allows_existing(policy, action, _stack, {**own_tags_, "elasticbeanstalk:environment-id": "e-abc123"}),
+                  f"{fname}.json: must allow {action} on its own tagged Elastic Beanstalk stack")
+            check(not allows_existing(policy, action, _stack, {"elasticbeanstalk:environment-id": "e-meet123"}),
+                  f"{fname}.json: must not allow {action} on another environment's Elastic Beanstalk stack")
+            check(not allows_existing(policy, action, _stack.replace("awseb-e-abc123-stack", "meetlab-network"), {}),
+                  f"{fname}.json: {action} without tags only on Elastic Beanstalk's awseb-* stacks")
+        for action in ("cloudformation:CreateStack", "cloudformation:UpdateStack", "cloudformation:DeleteStack",
+                       "cloudformation:SignalResource"):
+            check(not allows_existing(policy, action, _stack, {}),
+                  f"{fname}.json: {action} on an awseb-* stack stays scoped to its own tags")
+        # It creates and deletes a throwaway launch configuration (eb-*) to
+        # check its permissions.
+        _lc = "arn:aws:autoscaling:us-east-1:<ACCOUNT_ID>:launchConfiguration:0a1b:launchConfigurationName/eb-test-launch-configuration0123"
+        for action in ("autoscaling:CreateLaunchConfiguration", "autoscaling:DeleteLaunchConfiguration"):
+            check(allows_existing(policy, action, _lc, {}),
+                  f"{fname}.json: Elastic Beanstalk's permission check needs {action} on launchConfigurationName/eb-*")
+            check(not allows_existing(policy, action, _lc.replace("/eb-test-", "/meetlab-"), {}),
+                  f"{fname}.json: {action} only on Elastic Beanstalk's eb-* launch configurations")
+        # Auto Scaling dry-runs RunInstances, without tags, when the group is
+        # created from the launch template. As AWS's policy: only with a
+        # launch template. The network stays its own (UseOwnNetwork).
+        _instance = "arn:aws:ec2:us-east-1:<ACCOUNT_ID>:instance/*"
+        _untagged_run = [st for st in matching(policy, "Allow", "ec2:RunInstances", _instance)
+                         if not own_tags(st.get("Condition", {}), "RequestTag", environment)]
+        check(_untagged_run and all(st.get("Condition", {}).get("ArnLike", {}).get("ec2:LaunchTemplate")
+                                    == "arn:aws:ec2:*:<ACCOUNT_ID>:launch-template/*" for st in _untagged_run),
+              f"{fname}.json: Auto Scaling's launch check needs ec2:RunInstances on instances without request tags, "
+              "and only with a launch template (ArnLike ec2:LaunchTemplate)")
+        for res in ("subnet/subnet-0123", "security-group/sg-0123"):
+            check(not allows_existing(policy, "ec2:RunInstances", f"arn:aws:ec2:us-east-1:<ACCOUNT_ID>:{res}",
+                                      {"Project": "meetlab", "Environment": environment}),
+                  f"{fname}.json: must not run instances in another project's {res.split('/')[0]}")
+        # The shared bucket. Elastic Beanstalk keeps each environment's files
+        # under resources/ (a random environment id, so no name of ours), and
+        # rewrites the bucket policy on every create and terminate. Only
+        # through Elastic Beanstalk, never by the role directly; never the
+        # other applications' source bundles; never the live folders.
+        _env_file = f"{EB_BUCKET}/resources/environments/e-abc123/_runtime/versions/manifest_1"
+        _env_actions = ("s3:GetObject", "s3:GetObjectAcl", "s3:PutObject", "s3:PutObjectAcl", "s3:DeleteObject")
+        _direct = {"Statement": [st for st in policy["Statement"] if not via_eb(st)]}
+        for action, arn in (("s3:PutBucketPolicy", EB_BUCKET), *((a, _env_file) for a in _env_actions)):
+            check(any(via_eb(st) for st in matching(policy, "Allow", action, arn)),
+                  f"{fname}.json: Elastic Beanstalk needs {action} on {arn}: allow it with aws:CalledVia elasticbeanstalk.amazonaws.com")
+            check(not allows(_direct, action, arn),
+                  f"{fname}.json: {action} on {arn} only through Elastic Beanstalk (aws:CalledVia)")
+        for action in ("s3:DeleteBucket", "s3:DeleteBucketPolicy", "s3:PutBucketAcl", "s3:PutBucketPublicAccessBlock"):
+            check(not allows(policy, action, EB_BUCKET), f"{fname}.json: must not allow {action} on the shared elasticbeanstalk bucket")
+        for action in ("s3:PutLifecycleConfiguration", "s3:PutBucketVersioning"):
+            check(not allows(policy, action, EB_BUCKET), f"{fname}.json: must not allow {action} on the shared elasticbeanstalk bucket")
+        check(all(r.startswith("arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>") for st in policy["Statement"] if via_eb(st)
+                  for r in as_list(st["Resource"])),
+              f"{fname}.json: grants through Elastic Beanstalk only on this account's elasticbeanstalk-*-<ACCOUNT_ID> bucket")
+        # Under resources/ only the environment folders (e-<id>): not the
+        # logs of every environment (resources/environments/logs/<kind>/<id>/),
+        # saved configurations (resources/templates/) or shared runtime files.
+        for key in ("meetlab-v2/app.zip", "twilio-texet/app.zip",
+                    "resources/environments/logs/publish/e-other/i-0123/access.log.gz",
+                    *(f"resources/environments/logs/deployments/{i}/eb.log" for i in LIVE_EB_ENVIRONMENT_IDS),
+                    "resources/templates/meetlab-v2/saved", "resources/_runtime/_embedded_extensions/twilio-texet/x"):
+            for action in _env_actions:
+                check(not allows(policy, action, f"{EB_BUCKET}/{key}"),
+                      f"{fname}.json: must not allow {action} on another application's '{key}', even through Elastic Beanstalk")
+        for env_id in LIVE_EB_ENVIRONMENT_IDS:
+            check(denies(policy, "*", f"{EB_BUCKET}/resources/environments/{env_id}/_runtime/versions/manifest_1"),
+                  f"{fname}.json: must deny everything in the live environment's folder resources/environments/{env_id}/")
         check(not allows(policy, "ec2:ModifyLaunchTemplate", _lt) or allows_tagged(policy, "ec2:ModifyLaunchTemplate", _lt, own_tags_)
               and not allows_existing(policy, "ec2:ModifyLaunchTemplate", _lt, {}),
               f"{fname}.json: ec2:ModifyLaunchTemplate (default version) stays on its own tagged templates")
@@ -1789,7 +1899,7 @@ for name, policy in policies.items():
         # The shared Elastic Beanstalk bucket: only this application's keys.
         for key in ("humanlikebot/app.zip", "resources/environments/e-live/x", "meetlab-v2/app.zip",
                     *(f"<PREFIX>-{o}/app.zip" for o in others)):
-            check(not allows(policy, "s3:PutObject", f"{EB_BUCKET}/{key}"),
+            check(not allows({"Statement": [st for st in policy["Statement"] if not via_eb(st)]}, "s3:PutObject", f"{EB_BUCKET}/{key}"),
                   f"{fname}.json: must not write '{key}' in the shared elasticbeanstalk bucket")
         # IAM: only the actions Terraform needs, only on its own names, only
         # under the boundary, attaching only the EB managed policies.

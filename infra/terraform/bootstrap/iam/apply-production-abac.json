@@ -64,6 +64,7 @@
         "cloudformation:ContinueUpdateRollback",
         "cloudformation:Delete*",
         "cloudformation:Describe*",
+        "cloudformation:GetTemplate",
         "cloudformation:List*",
         "cloudformation:SignalResource",
         "cloudformation:Update*",

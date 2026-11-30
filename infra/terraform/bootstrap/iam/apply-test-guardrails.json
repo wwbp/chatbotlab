@@ -60,6 +60,15 @@
       }
     },
     {
+      "Sid": "DenyHandBuiltLiveEnvironmentFolders",
+      "Effect": "Deny",
+      "Action": "*",
+      "Resource": [
+        "arn:aws:s3:::elasticbeanstalk-*/resources/environments/e-hi2xupzzmm/*",
+        "arn:aws:s3:::elasticbeanstalk-*/resources/environments/e-mfxtjckzpm/*"
+      ]
+    },
+    {
       "Sid": "DenyHandBuiltLiveCertificates",
       "Effect": "Deny",
       "Action": "acm:*",
