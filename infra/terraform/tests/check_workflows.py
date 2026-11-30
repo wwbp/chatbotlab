@@ -795,9 +795,11 @@ EB_BUCKET = "arn:aws:s3:::elasticbeanstalk-us-east-1-<ACCOUNT_ID>"
 LIVE_EB_ENVIRONMENTS = {"humanlikebot-env", "humanlike-bot-development-env"}
 # Their folders in the shared bucket (resources/environments/<environment id>/).
 LIVE_EB_ENVIRONMENT_IDS = ("e-hi2xupzzmm", "e-mfxtjckzpm")
-# A grant only Elastic Beanstalk can use, acting for the role (aws:CalledVia).
-via_eb = lambda st: (st.get("Condition", {}).get("ForAnyValue:StringEquals", {}).get("aws:CalledVia")
-                     == "elasticbeanstalk.amazonaws.com")
+# A grant only an AWS service can use, acting for the role (a forward access
+# session): never the role calling S3 directly. Not aws:CalledVia: with it the
+# first update of the environment was still refused s3:GetObjectAcl, and
+# aws:ViaAWSService is the key the ElastiCache grant already relies on.
+via_eb = lambda st: st.get("Condition", {}) == {"Bool": {"aws:ViaAWSService": "true"}}
 # One ARN of each live resource, as AWS would see it in a request.
 LIVE_SAMPLES = [
     "arn:aws:elasticbeanstalk:us-east-1:<ACCOUNT_ID>:application/humanlikebot",
@@ -1784,11 +1786,20 @@ for name, policy in policies.items():
         _direct = {"Statement": [st for st in policy["Statement"] if not via_eb(st)]}
         for action, arn in (("s3:PutBucketPolicy", EB_BUCKET), *((a, _env_file) for a in _env_actions)):
             check(any(via_eb(st) for st in matching(policy, "Allow", action, arn)),
-                  f"{fname}.json: Elastic Beanstalk needs {action} on {arn}: allow it with aws:CalledVia elasticbeanstalk.amazonaws.com")
+                  f"{fname}.json: Elastic Beanstalk needs {action} on {arn}: allow it with aws:ViaAWSService true")
             check(not allows(_direct, action, arn),
-                  f"{fname}.json: {action} on {arn} only through Elastic Beanstalk (aws:CalledVia)")
+                  f"{fname}.json: {action} on {arn} only through an AWS service (aws:ViaAWSService)")
         for action in ("s3:DeleteBucket", "s3:DeleteBucketPolicy", "s3:PutBucketAcl", "s3:PutBucketPublicAccessBlock"):
             check(not allows(policy, action, EB_BUCKET), f"{fname}.json: must not allow {action} on the shared elasticbeanstalk bucket")
+        # Elastic Beanstalk checks an object's ACL before it deploys; which
+        # object, S3 does not say. The role's own application keys get the two
+        # ACL calls as well (its own files, so no condition).
+        for action in ("s3:GetObjectAcl", "s3:PutObjectAcl"):
+            check(allows(_direct, action, own["eb-version"]),
+                  f"{fname}.json: must allow {action} on its own application's keys in the elasticbeanstalk bucket")
+            for o in others:
+                check(not allows(policy, action, own["eb-version"].replace(f"<PREFIX>-{environment}", f"<PREFIX>-{o}")),
+                      f"{fname}.json: must not allow {action} on the {o} application's keys")
         for action in ("s3:PutLifecycleConfiguration", "s3:PutBucketVersioning"):
             check(not allows(policy, action, EB_BUCKET), f"{fname}.json: must not allow {action} on the shared elasticbeanstalk bucket")
         check(all(r.startswith("arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>") for st in policy["Statement"] if via_eb(st)

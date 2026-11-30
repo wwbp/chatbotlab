@@ -253,8 +253,8 @@
       "Action": "s3:PutBucketPolicy",
       "Resource": "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>",
       "Condition": {
-        "ForAnyValue:StringEquals": {
-          "aws:CalledVia": "elasticbeanstalk.amazonaws.com"
+        "Bool": {
+          "aws:ViaAWSService": "true"
         }
       }
     },
@@ -270,10 +270,19 @@
       ],
       "Resource": "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/resources/environments/e-*",
       "Condition": {
-        "ForAnyValue:StringEquals": {
-          "aws:CalledVia": "elasticbeanstalk.amazonaws.com"
+        "Bool": {
+          "aws:ViaAWSService": "true"
         }
       }
+    },
+    {
+      "Sid": "ElasticBeanstalkOwnApplicationAcls",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObjectAcl",
+        "s3:PutObjectAcl"
+      ],
+      "Resource": "arn:aws:s3:::elasticbeanstalk-*/<PREFIX>-test/*"
     }
   ]
 }
