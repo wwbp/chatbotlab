@@ -215,3 +215,48 @@ run "unknown_environment_is_rejected" {
 
   expect_failures = [var.environment]
 }
+
+# The instances cannot upload log bundles to Elastic Beanstalk's shared bucket
+# (the permissions boundary keeps them out of resources/environments/logs/),
+# so "request logs" fails. Without streaming there is no way to read
+# eb-engine.log or the container's output: the first test deploy answered 502
+# and nothing could say why.
+run "logs_reach_cloudwatch" {
+  command = plan
+
+  variables {
+    environment = "test"
+  }
+
+  assert {
+    condition = tomap(nonsensitive({
+      for s in aws_elastic_beanstalk_environment.chatbot_api.setting :
+      s.name => s.value if s.namespace == "aws:elasticbeanstalk:cloudwatch:logs"
+      })) == tomap({
+      StreamLogs        = "true"
+      RetentionInDays   = "30"
+      DeleteOnTerminate = "true"
+    })
+    error_message = "The test environment must stream its logs to CloudWatch, keep them 30 days, and delete them with the environment."
+  }
+}
+
+run "production_keeps_its_logs" {
+  command = plan
+
+  variables {
+    environment = "production"
+  }
+
+  assert {
+    condition = tomap(nonsensitive({
+      for s in aws_elastic_beanstalk_environment.chatbot_api.setting :
+      s.name => s.value if s.namespace == "aws:elasticbeanstalk:cloudwatch:logs"
+      })) == tomap({
+      StreamLogs        = "true"
+      RetentionInDays   = "30"
+      DeleteOnTerminate = "false"
+    })
+    error_message = "Production must stream its logs to CloudWatch, keep them 30 days, and keep them when the environment is replaced."
+  }
+}
