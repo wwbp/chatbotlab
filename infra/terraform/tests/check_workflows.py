@@ -1789,7 +1789,18 @@ for name, policy in policies.items():
                   f"{fname}.json: {action} on {arn} only through Elastic Beanstalk (aws:CalledVia)")
         for action in ("s3:DeleteBucket", "s3:DeleteBucketPolicy", "s3:PutBucketAcl", "s3:PutBucketPublicAccessBlock"):
             check(not allows(policy, action, EB_BUCKET), f"{fname}.json: must not allow {action} on the shared elasticbeanstalk bucket")
-        for key in ("meetlab-v2/app.zip", "twilio-texet/app.zip"):
+        for action in ("s3:PutLifecycleConfiguration", "s3:PutBucketVersioning"):
+            check(not allows(policy, action, EB_BUCKET), f"{fname}.json: must not allow {action} on the shared elasticbeanstalk bucket")
+        check(all(r.startswith("arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>") for st in policy["Statement"] if via_eb(st)
+                  for r in as_list(st["Resource"])),
+              f"{fname}.json: grants through Elastic Beanstalk only on this account's elasticbeanstalk-*-<ACCOUNT_ID> bucket")
+        # Under resources/ only the environment folders (e-<id>): not the
+        # logs of every environment (resources/environments/logs/<kind>/<id>/),
+        # saved configurations (resources/templates/) or shared runtime files.
+        for key in ("meetlab-v2/app.zip", "twilio-texet/app.zip",
+                    "resources/environments/logs/publish/e-other/i-0123/access.log.gz",
+                    *(f"resources/environments/logs/deployments/{i}/eb.log" for i in LIVE_EB_ENVIRONMENT_IDS),
+                    "resources/templates/meetlab-v2/saved", "resources/_runtime/_embedded_extensions/twilio-texet/x"):
             for action in _env_actions:
                 check(not allows(policy, action, f"{EB_BUCKET}/{key}"),
                       f"{fname}.json: must not allow {action} on another application's '{key}', even through Elastic Beanstalk")

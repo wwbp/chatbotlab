@@ -268,7 +268,7 @@
         "s3:PutObject",
         "s3:PutObjectAcl"
       ],
-      "Resource": "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/resources/*",
+      "Resource": "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/resources/environments/e-*",
       "Condition": {
         "ForAnyValue:StringEquals": {
           "aws:CalledVia": "elasticbeanstalk.amazonaws.com"
