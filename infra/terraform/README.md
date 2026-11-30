@@ -357,6 +357,22 @@ Residual risks, accepted for now:
   environment's traffic elsewhere). The rest of that AWS policy (all
   databases, all `elasticbeanstalk-*` buckets) is deliberately not granted.
   Separate AWS accounts remove this.
+- **Elastic Beanstalk's shared bucket** (edge policy): every application in
+  the account keeps files in `elasticbeanstalk-<region>-<account>`, and
+  Elastic Beanstalk keeps each environment's files under `resources/`, in a
+  folder named after a random environment id. The apply role may read, write
+  and delete under `resources/`, and put the bucket policy, only through
+  Elastic Beanstalk (`aws:CalledVia`), never directly. A malicious approved
+  run could still ask Elastic Beanstalk to deploy a file from another
+  environment's folder into its own environment, and so read that
+  application's deployed code. The live ChatbotLab folders are denied by
+  environment id; the other applications' source bundles (`<application>/`)
+  are not granted at all. Separate AWS accounts remove this.
+- **Launch check without tags** (edge policy): Auto Scaling dry-runs
+  `ec2:RunInstances` without tags when it creates the group, so the role may
+  run an instance from a launch template without tagging it. Only in its own
+  subnets and security groups; an untagged instance would have to be removed
+  by an administrator.
 - The boundaries (at the 6144-character limit) do not restrict which subnets
   and security groups the stack's own roles launch instances into; the
   apply roles do. Production/test crossing is still refused by the tag Deny.
