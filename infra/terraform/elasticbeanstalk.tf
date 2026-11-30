@@ -203,6 +203,23 @@ resource "aws_elastic_beanstalk_environment" "chatbot_api" {
     value     = "enhanced"
   }
 
+  # Logs go to CloudWatch (/aws/elasticbeanstalk/<environment>/...). The
+  # instances may not upload log bundles to Elastic Beanstalk's shared bucket
+  # (permissions boundary), so this is the only way to read eb-engine.log and
+  # the container's output. The test stack's log groups go with it.
+  dynamic "setting" {
+    for_each = {
+      StreamLogs        = "true"
+      RetentionInDays   = "30"
+      DeleteOnTerminate = var.environment == "test" ? "true" : "false"
+    }
+    content {
+      namespace = "aws:elasticbeanstalk:cloudwatch:logs"
+      name      = setting.key
+      value     = setting.value
+    }
+  }
+
   # ===========================================================================
   # Application environment variables
   # Endpoints and the names of the secrets are injected here, so the
