@@ -1789,6 +1789,23 @@ for name, policy in policies.items():
                   f"{fname}.json: {action} on {arn} only through Elastic Beanstalk (aws:CalledVia)")
         for action in ("s3:DeleteBucket", "s3:DeleteBucketPolicy", "s3:PutBucketAcl", "s3:PutBucketPublicAccessBlock"):
             check(not allows(policy, action, EB_BUCKET), f"{fname}.json: must not allow {action} on the shared elasticbeanstalk bucket")
+        # The first update of the environment without AWS's broad policy was
+        # still refused s3:GetObjectAcl; S3 does not say on which object. The
+        # application's own source bundle had no ACL grant at all: allow the
+        # read on the role's own application keys. The shared-bucket grants
+        # stay with Elastic Beanstalk by name: aws:ViaAWSService would also
+        # let a CloudFormation stack (which the role may create) put any
+        # bucket policy.
+        check(allows(_direct, "s3:GetObjectAcl", own["eb-version"]),
+              f"{fname}.json: must allow s3:GetObjectAcl on its own application's keys in the elasticbeanstalk bucket")
+        check(not allows(policy, "s3:PutObjectAcl", own["eb-version"]),
+              f"{fname}.json: nothing has asked for s3:PutObjectAcl on the application's keys: do not allow it")
+        check(not allows(_direct, "s3:GetObjectAcl", f"{EB_BUCKET}/meetlab-v2/app.zip"),
+              f"{fname}.json: s3:GetObjectAcl only on its own application's keys")
+        check(not any(st.get("Condition", {}).get("Bool", {}).get("aws:ViaAWSService") and not st["Condition"].get("StringEquals")
+                      and not st["Condition"].get("StringLike") for st in policy["Statement"] if st.get("Effect") == "Allow"),
+              f"{fname}.json: aws:ViaAWSService alone admits any AWS service (CloudFormation included): name the service "
+              "(aws:CalledVia) or add a second condition")
         for action in ("s3:PutLifecycleConfiguration", "s3:PutBucketVersioning"):
             check(not allows(policy, action, EB_BUCKET), f"{fname}.json: must not allow {action} on the shared elasticbeanstalk bucket")
         check(all(r.startswith("arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>") for st in policy["Statement"] if via_eb(st)

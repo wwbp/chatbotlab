@@ -274,6 +274,12 @@
           "aws:CalledVia": "elasticbeanstalk.amazonaws.com"
         }
       }
+    },
+    {
+      "Sid": "ElasticBeanstalkOwnApplicationAcl",
+      "Effect": "Allow",
+      "Action": "s3:GetObjectAcl",
+      "Resource": "arn:aws:s3:::elasticbeanstalk-*/<PREFIX>-production/*"
     }
   ]
 }
