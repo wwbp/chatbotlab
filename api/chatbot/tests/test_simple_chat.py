@@ -106,6 +106,55 @@ class TestSimpleChat:
             await sync_to_async(self.tearDown)()
 
     @pytest.mark.django_db
+    @pytest.mark.asyncio
+    async def test_conversation_text_stays_out_of_the_logs(self, caplog):
+        """Participant messages and bot replies are study data. The container's
+        output is streamed to CloudWatch, so neither may be logged."""
+        await sync_to_async(self.setUp)()
+        try:
+            bedrock = await sync_to_async(
+                lambda: (
+                    Model.objects.filter(provider__name="Bedrock")
+                    .select_related("provider")
+                    .first()
+                )
+            )()
+            assert bedrock is not None, "the default models must include a Bedrock one"
+            self.bot.ai_model = bedrock
+            await sync_to_async(self.bot.save)()
+
+            reply = "REPLY-ONLY-THE-PARTICIPANT-MAY-SEE"
+            message = "MESSAGE-ONLY-THE-STUDY-MAY-KEEP"
+            mock_kani = AsyncMock()
+
+            async def mock_full_round(*args, **kwargs):
+                yield MagicMock(text=reply)
+
+            mock_kani.full_round = mock_full_round
+            with (
+                caplog.at_level("DEBUG"),
+                patch("chatbot.services.runchat._MOCK_LLM", False),
+                patch(
+                    "chatbot.services.runchat.get_or_create_engine_from_model",
+                    return_value=MagicMock(),
+                ),
+                patch("chatbot.services.runchat.Kani", return_value=mock_kani),
+            ):
+                response, _ = await run_chat_round(
+                    bot_name=self.bot.name,
+                    conversation_id=self.conversation.conversation_id,
+                    participant_id="test_user",
+                    message=message,
+                )
+            assert reply in response
+            assert reply not in caplog.text, "the bot's reply was written to the log"
+            assert message not in caplog.text, (
+                "the participant's message was written to the log"
+            )
+        finally:
+            await sync_to_async(self.tearDown)()
+
+    @pytest.mark.django_db
     def test_model_info(self):
         """Test that we can access model information"""
         # Set up test data
