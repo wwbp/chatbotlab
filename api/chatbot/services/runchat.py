@@ -333,7 +333,9 @@ async def run_chat_round(bot_name, conversation_id, participant_id, message):
 
         # Debug logging for Bedrock engine
         if bot.ai_model.provider.name == "Bedrock":
-            logger.info(f"Bedrock engine response: '{response_text}'")
+            # Length only: the reply is study data, and this output is
+            # streamed to CloudWatch.
+            logger.info(f"Bedrock engine response length: {len(response_text)}")
             logger.info(f"System prompt length: {len(system_prompt)}")
             logger.info(f"Chat history length: {len(chat_history_json)}")
 
