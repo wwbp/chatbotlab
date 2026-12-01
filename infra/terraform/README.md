@@ -372,6 +372,18 @@ Residual risks, accepted for now:
   (`<application>/`), every environment's logs
   (`resources/environments/logs/`) and saved configurations
   (`resources/templates/`). Separate AWS accounts remove this.
+- **Deployment manifests, read by the instance role** (boundary): Elastic
+  Beanstalk's engine on each instance downloads its deployment manifest
+  (`resources/environments/e-<random id>/_runtime/versions/manifest_*` in the
+  shared bucket) with the instance role, before it installs the proxy, the
+  health agent and the application. The ids are random, so the boundary lets
+  the roles the stack creates read (`s3:GetObject`, never write) every
+  environment's manifests (any key that contains
+  `/_runtime/versions/manifest_`), the live ChatbotLab environments' and,
+  from test, production's included: the boundary has no room to deny them by
+  id. A manifest names an application, a version label and where its bundle
+  is; the deployed code next to it stays out of reach, except the role's own
+  application's. Separate AWS accounts remove this.
 - **Reads of an Elastic Beanstalk stack that does not exist yet** (edge
   policy): allowed on `stack/awseb-*` only while the stack has no
   `elasticbeanstalk:environment-id` tag. This relies on CloudFormation

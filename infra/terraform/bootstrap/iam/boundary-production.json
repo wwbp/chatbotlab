@@ -197,17 +197,22 @@
       ],
       "Resource": [
         "arn:aws:elasticbeanstalk:*:*:application/<PREFIX>-production",
-        "arn:aws:elasticbeanstalk:*:<ACCOUNT_ID>:*/<PREFIX>-production/*",
+        "arn:aws:elasticbeanstalk:*:*:*/<PREFIX>-production/*",
         "arn:aws:elasticbeanstalk:*::solutionstack/*",
         "arn:aws:elasticbeanstalk:*::platform/*",
         "arn:aws:s3:::<PREFIX>-production-*",
         "arn:aws:s3:::elasticbeanstalk-*/<PREFIX>-production/*",
         "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>",
-        "arn:aws:logs:*:<ACCOUNT_ID>:log-group:/aws/elasticbeanstalk/<PREFIX>-production-*",
+        "arn:aws:logs:*:*:log-group:/aws/elasticbeanstalk/<PREFIX>-production-*",
         "arn:aws:secretsmanager:*:<ACCOUNT_ID>:secret:<PREFIX>-production/*",
         "arn:aws:ses:*:<ACCOUNT_ID>:identity/<SES_FROM_DOMAIN>",
         "arn:aws:ses:*:<ACCOUNT_ID>:identity/*@<SES_FROM_DOMAIN>"
       ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/*/_runtime/versions/manifest_*"
     },
     {
       "Effect": "Allow",
@@ -238,7 +243,6 @@
       "Resource": "*"
     },
     {
-      "Sid": "DenyState",
       "Effect": "Deny",
       "Action": "*",
       "Resource": [
@@ -280,7 +284,6 @@
       "Resource": "*"
     },
     {
-      "Sid": "DenyOtherEnvNames",
       "Effect": "Deny",
       "Action": "*",
       "Resource": [
@@ -293,7 +296,6 @@
       ]
     },
     {
-      "Sid": "DenyOtherEnvTags",
       "Effect": "Deny",
       "Action": "*",
       "Resource": "*",
