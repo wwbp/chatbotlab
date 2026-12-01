@@ -29,3 +29,14 @@ domain_name = ""
 # The web ACL (waf.tf) costs about $11 a month; the test stack goes without
 # it. Set true to rehearse with production's rules.
 waf_enabled = false
+
+# Data-move rehearsal (docs/deployment/data-migration.rst, "Rehearsal
+# source"), on the test/rehearsal-1 branch only. The snapshot is an encrypted
+# copy of the old database's automated snapshot of 2026-12-01 10:41 UTC;
+# nothing is frozen in a rehearsal, so the freeze time is just before it.
+# The scripts come from the commit this branch was cut from (main does not
+# have them yet); the task refuses them unless they match this checkout.
+migration_window          = true
+migration_source_snapshot = "chatbotlab-test-migration-source-20261201-2218"
+migration_freeze_time     = "2026-12-01T10:00:00Z"
+migration_code_ref        = "f3a9fe119661ffcddcf02a2ae5d9361a4109ea16"
