@@ -196,15 +196,20 @@
       ],
       "Resource": [
         "arn:aws:elasticbeanstalk:*:*:application/<PREFIX>-test",
-        "arn:aws:elasticbeanstalk:*:<ACCOUNT_ID>:*/<PREFIX>-test/*",
+        "arn:aws:elasticbeanstalk:*:*:*/<PREFIX>-test/*",
         "arn:aws:elasticbeanstalk:*::solutionstack/*",
         "arn:aws:elasticbeanstalk:*::platform/*",
         "arn:aws:s3:::<PREFIX>-test-*",
         "arn:aws:s3:::elasticbeanstalk-*/<PREFIX>-test/*",
         "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>",
-        "arn:aws:logs:*:<ACCOUNT_ID>:log-group:/aws/elasticbeanstalk/<PREFIX>-test-*",
+        "arn:aws:logs:*:*:log-group:/aws/elasticbeanstalk/<PREFIX>-test-*",
         "arn:aws:secretsmanager:*:<ACCOUNT_ID>:secret:<PREFIX>-test/*"
       ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/resources/environments/e-*"
     },
     {
       "Effect": "Allow",
@@ -235,7 +240,6 @@
       "Resource": "*"
     },
     {
-      "Sid": "DenyState",
       "Effect": "Deny",
       "Action": "*",
       "Resource": [
@@ -283,7 +287,6 @@
       "Resource": "*"
     },
     {
-      "Sid": "DenyOtherEnvNames",
       "Effect": "Deny",
       "Action": "*",
       "Resource": [
@@ -296,7 +299,6 @@
       ]
     },
     {
-      "Sid": "DenyOtherEnvTags",
       "Effect": "Deny",
       "Action": "*",
       "Resource": "*",

@@ -372,6 +372,17 @@ Residual risks, accepted for now:
   (`<application>/`), every environment's logs
   (`resources/environments/logs/`) and saved configurations
   (`resources/templates/`). Separate AWS accounts remove this.
+- **Environment folders, read by the instance role** (boundary): Elastic
+  Beanstalk's engine on each instance downloads its deployment manifest from
+  `resources/environments/e-<random id>/` in the shared bucket with the
+  instance role, before it installs the proxy, the health agent and the
+  application. The boundary therefore lets the roles the stack creates read
+  (`s3:GetObject`, never write) every environment folder. The ids are random,
+  so a compromised instance could read another project's deployed code there.
+  Every other Elastic Beanstalk instance in the account can already do the
+  same (AWS's `AWSElasticBeanstalkWebTier`). Still denied: the live ChatbotLab
+  bundles and the other environment's bundles (by name). Separate AWS
+  accounts remove this.
 - **Reads of an Elastic Beanstalk stack that does not exist yet** (edge
   policy): allowed on `stack/awseb-*` only while the stack has no
   `elasticbeanstalk:environment-id` tag. This relies on CloudFormation
