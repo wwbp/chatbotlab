@@ -268,18 +268,25 @@
         "s3:PutObject",
         "s3:PutObjectAcl"
       ],
-      "Resource": "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/resources/environments/e-*",
-      "Condition": {
-        "ForAnyValue:StringEquals": {
-          "aws:CalledVia": "elasticbeanstalk.amazonaws.com"
-        }
-      }
+      "Resource": "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/resources/environments/e-*"
     },
     {
       "Sid": "ElasticBeanstalkOwnApplicationAcl",
       "Effect": "Allow",
-      "Action": "s3:GetObjectAcl",
+      "Action": [
+        "s3:GetObjectAcl",
+        "s3:PutObjectAcl"
+      ],
       "Resource": "arn:aws:s3:::elasticbeanstalk-*/<PREFIX>-test/*"
+    },
+    {
+      "Sid": "ElasticBeanstalkMarkerFile",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:GetObjectAcl"
+      ],
+      "Resource": "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/.elasticbeanstalk"
     }
   ]
 }
