@@ -2049,7 +2049,19 @@ for name, policy in policies.items():
         _manifest = f"{EB_BUCKET}/resources/environments/e-abc123/_runtime/versions/manifest_1"
         check(allows(policy, "s3:GetObject", _manifest),
               f"{fname}.json: the instance role must be able to read its deployment manifest ({_manifest})")
-        for action in ("s3:PutObject", "s3:DeleteObject", "s3:PutObjectAcl"):
+        check(not any("Condition" in st for st in matching(policy, "Allow", "s3:GetObject", _manifest)),
+              f"{fname}.json: the manifest read must not depend on a condition")
+        for action, arn in (("s3:GetObject", f"{EB_BUCKET}/resources/environments/e-abc123/_runtime/_versions/<PREFIX>-{environment}/app-1"),
+                            ("elasticbeanstalk:PutInstanceStatistics", own["eb-env"]),
+                            ("logs:PutLogEvents", f"arn:aws:logs:us-east-1:<ACCOUNT_ID>:log-group:/aws/elasticbeanstalk/<PREFIX>-{environment}-env/var/log/eb-engine.log:log-stream:i-0123")):
+            check(allows(policy, action, arn), f"{fname}.json: the instance role needs {action} on {arn}")
+        check(not allows(policy, "logs:PutLogEvents", "arn:aws:logs:us-east-1:<ACCOUNT_ID>:log-group:/aws/elasticbeanstalk/meetlab-v2-env/var/log/eb-engine.log:log-stream:i-0123"),
+              f"{fname}.json: roles the stack creates must not write another project's log group")
+        for arn in ("arn:aws:s3:::someone-elses-bucket/a/_runtime/versions/manifest_1",
+                    "arn:aws:s3:::elasticbeanstalk-us-east-1-999999999999/resources/environments/e-x/_runtime/versions/manifest_1"):
+            check(not allows(policy, "s3:GetObject", arn), f"{fname}.json: manifests only in this account's elasticbeanstalk bucket, not {arn}")
+        for action in ("s3:PutObject", "s3:DeleteObject", "s3:PutObjectAcl", "s3:GetObjectAcl", "s3:GetObjectVersion",
+                       "s3:DeleteObjectVersion", "s3:PutObjectTagging"):
             check(not allows(policy, action, _manifest),
                   f"{fname}.json: roles the stack creates must not {action} in an environment folder")
         for key in ("resources/environments/logs/publish/e-other/i-0123/access.log.gz", "meetlab-v2/app.zip",
@@ -2057,7 +2069,10 @@ for name, policy in policies.items():
                     # Only the manifests: not the deployed code next to them.
                     "resources/environments/e-other/_runtime/_versions/meetlab-v2/app-1",
                     "resources/environments/e-other/_runtime/_embedded_extensions/meetlab-v2/0a1b",
-                    "resources/environments/e-other/anything-else"):
+                    "resources/environments/e-other/anything-else",
+                    "resources/environments/e-other/_runtime/versions/other",
+                    "resources/environments/e-other/_runtime/manifest_1",
+                    "resources/environments/e-other/manifest_1"):
             check(not allows(policy, "s3:GetObject", f"{EB_BUCKET}/{key}"),
                   f"{fname}.json: roles the stack creates must not read '{key}' in the shared elasticbeanstalk bucket")
         for key in ("resources/environments/e-live1/_runtime/_versions/humanlikebot/app-1",
