@@ -2039,6 +2039,27 @@ for name, policy in policies.items():
                   f"must be {'allowed' if expected else 'refused'}")
         check(denies(policy, "s3:GetObject", sample_arns(environment)["state"]),
               f"{fname}.json: must explicitly deny the Terraform state to the roles the stack creates")
+        # Elastic Beanstalk's engine on the instance downloads its deployment
+        # manifest (resources/environments/e-<id>/_runtime/versions/manifest_*)
+        # with the instance role before it installs the proxy, the health
+        # agent and the application. The boundary refused that read, so the
+        # test environment's instance never served anything (502, "has not
+        # sent any data since launch"). Read only: an instance that could
+        # write there could replace another environment's deployed files.
+        _manifest = f"{EB_BUCKET}/resources/environments/e-abc123/_runtime/versions/manifest_1"
+        check(allows(policy, "s3:GetObject", _manifest),
+              f"{fname}.json: the instance role must be able to read its deployment manifest ({_manifest})")
+        for action in ("s3:PutObject", "s3:DeleteObject", "s3:PutObjectAcl"):
+            check(not allows(policy, action, _manifest),
+                  f"{fname}.json: roles the stack creates must not {action} in an environment folder")
+        for key in ("resources/environments/logs/publish/e-other/i-0123/access.log.gz", "meetlab-v2/app.zip",
+                    "resources/_runtime/_embedded_extensions/twilio-texet/x", "backend.zip"):
+            check(not allows(policy, "s3:GetObject", f"{EB_BUCKET}/{key}"),
+                  f"{fname}.json: roles the stack creates must not read '{key}' in the shared elasticbeanstalk bucket")
+        for key in ("resources/environments/e-live1/_runtime/_versions/humanlikebot/app-1",
+                    *(f"resources/environments/e-abc123/_runtime/_versions/<PREFIX>-{o}/app-1" for o in others if o != "staging")):
+            check(denies(policy, "s3:GetObject", f"{EB_BUCKET}/{key}"),
+                  f"{fname}.json: must deny the deployed bundle '{key}' (live deployment or other environment)")
         for action in ("iam:CreateRole", "iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:CreatePolicyVersion",
                        "iam:CreateUser", "iam:CreateAccessKey"):
             check(not allows(policy, action, "arn:aws:iam::<ACCOUNT_ID>:role/<PREFIX>-x"),
