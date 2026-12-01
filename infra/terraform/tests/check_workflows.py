@@ -2053,7 +2053,11 @@ for name, policy in policies.items():
             check(not allows(policy, action, _manifest),
                   f"{fname}.json: roles the stack creates must not {action} in an environment folder")
         for key in ("resources/environments/logs/publish/e-other/i-0123/access.log.gz", "meetlab-v2/app.zip",
-                    "resources/_runtime/_embedded_extensions/twilio-texet/x", "backend.zip"):
+                    "resources/_runtime/_embedded_extensions/twilio-texet/x", "backend.zip",
+                    # Only the manifests: not the deployed code next to them.
+                    "resources/environments/e-other/_runtime/_versions/meetlab-v2/app-1",
+                    "resources/environments/e-other/_runtime/_embedded_extensions/meetlab-v2/0a1b",
+                    "resources/environments/e-other/anything-else"):
             check(not allows(policy, "s3:GetObject", f"{EB_BUCKET}/{key}"),
                   f"{fname}.json: roles the stack creates must not read '{key}' in the shared elasticbeanstalk bucket")
         for key in ("resources/environments/e-live1/_runtime/_versions/humanlikebot/app-1",
