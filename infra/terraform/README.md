@@ -361,17 +361,20 @@ Residual risks, accepted for now:
   the account keeps files in `elasticbeanstalk-<region>-<account>`, and
   Elastic Beanstalk keeps each environment's files in
   `resources/environments/e-<random id>/`. The apply role may read, write and
-  delete in those folders, and put the bucket policy, only through Elastic
-  Beanstalk (`aws:CalledVia`), never directly. The ids are random, so the
-  folders cannot be told apart by name: a malicious approved run could ask
-  Elastic Beanstalk to deploy a file from another environment's folder into
-  its own environment (and so read that application's deployed code), or to
-  delete one (the bucket has no versioning). That reaches other projects and,
-  from the test role, production. The live ChatbotLab folders are denied by
-  environment id. Not granted at all: the other applications' source bundles
+  delete in every one of those folders directly, not only through Elastic
+  Beanstalk: with the grant through Elastic Beanstalk only (`aws:CalledVia`),
+  environment updates were refused `s3:GetObjectAcl`. The ids are random, so
+  the folders cannot be told apart by name. A malicious approved run could
+  read or delete another environment's deployed files. That reaches other
+  projects and, from the test role, production. The bucket has no
+  versioning, so a deleted file is gone. Still blocked: the live ChatbotLab
+  folders (denied by environment id), the other applications' source bundles
   (`<application>/`), every environment's logs
   (`resources/environments/logs/`) and saved configurations
-  (`resources/templates/`). Separate AWS accounts remove this.
+  (`resources/templates/`). ACL changes (`s3:PutObjectAcl`) and the bucket
+  policy are allowed only through Elastic Beanstalk. The bucket has no
+  public-access block, so a direct ACL write could make a file public; that
+  is why it is not granted directly. Separate AWS accounts remove this.
 - **Reads of an Elastic Beanstalk stack that does not exist yet** (edge
   policy): allowed on `stack/awseb-*` only while the stack has no
   `elasticbeanstalk:environment-id` tag. This relies on CloudFormation
