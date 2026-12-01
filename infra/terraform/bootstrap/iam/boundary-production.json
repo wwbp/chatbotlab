@@ -212,7 +212,7 @@
     {
       "Effect": "Allow",
       "Action": "s3:GetObject",
-      "Resource": "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/resources/environments/e-*"
+      "Resource": "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/*/_runtime/versions/manifest_*"
     },
     {
       "Effect": "Allow",
