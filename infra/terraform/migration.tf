@@ -103,6 +103,15 @@ resource "aws_security_group" "migration_runner" {
   tags = {
     Name = "${local.name_prefix}-migration-runner-sg"
   }
+
+  # The database's group names this one in an inline rule
+  # (security_groups.tf). When the window closes, this makes Terraform remove
+  # that rule first and delete this group after; without it the delete comes
+  # first and AWS refuses it (DependencyViolation, 2026-12-01 rehearsal).
+  # Must be applied while the window is open: Terraform reads it from state.
+  lifecycle {
+    create_before_destroy = true
+  }
 }
 
 # Separate rule resources (the two groups refer to each other), untagged like

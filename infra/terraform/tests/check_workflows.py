@@ -2497,6 +2497,16 @@ check("VpcSecurityGroups[].VpcSecurityGroupId" in runbook,
 _step6 = runbook.split("6. **Empty the new database.**", 1)[-1].split("\n7. ", 1)[0]
 check("describe-network-interfaces" in _step6 and "app-instances" in _step6,
       "data-migration.rst: before emptying the target, prove the new app has no instance (no ENI in its group)")
+# Closing the window removes the runner's security group while the database's
+# group still has an inline rule naming it. Without create_before_destroy,
+# Terraform deletes the runner's group first and AWS refuses
+# (DependencyViolation, the 2026-12-01 rehearsal); with it, the database's
+# group is updated first.
+_runner_sg = (TERRAFORM / "migration.tf").read_text().split(
+    'resource "aws_security_group" "migration_runner" {', 1)[-1].split("\n}\n", 1)[0]
+check(re.search(r"lifecycle\s*{\s*create_before_destroy\s*=\s*true\s*}", _runner_sg),
+      "migration.tf: aws_security_group.migration_runner needs create_before_destroy = true, or closing the "
+      "window deletes it before the database's rule that names it is removed (DependencyViolation)")
 _facts = runbook.split("Facts to establish first\n", 1)[-1].split("\nThe in-AWS runner\n", 1)[0]
 check("DBParameterGroups" in _facts,
       "data-migration.rst: confirm the old database runs the default parameter group (the restored copy does)")
