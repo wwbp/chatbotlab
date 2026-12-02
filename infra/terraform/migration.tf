@@ -109,6 +109,8 @@ resource "aws_security_group" "migration_runner" {
   # that rule first and delete this group after; without it the delete comes
   # first and AWS refuses it (DependencyViolation, 2026-12-01 rehearsal).
   # Must be applied while the window is open: Terraform reads it from state.
+  # Do not edit this group's description while a window is open: the name is
+  # fixed, so the replacement would be created first and collide.
   lifecycle {
     create_before_destroy = true
   }

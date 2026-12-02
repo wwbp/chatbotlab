@@ -2504,7 +2504,8 @@ check("describe-network-interfaces" in _step6 and "app-instances" in _step6,
 # group is updated first.
 _runner_sg = (TERRAFORM / "migration.tf").read_text().split(
     'resource "aws_security_group" "migration_runner" {', 1)[-1].split("\n}\n", 1)[0]
-check(re.search(r"lifecycle\s*{\s*create_before_destroy\s*=\s*true\s*}", _runner_sg),
+_runner_sg = re.sub(r"(?m)^\s*#.*$", "", _runner_sg)  # a commented-out block must not count
+check(re.search(r"lifecycle\s*{[^}]*create_before_destroy\s*=\s*true", _runner_sg),
       "migration.tf: aws_security_group.migration_runner needs create_before_destroy = true, or closing the "
       "window deletes it before the database's rule that names it is removed (DependencyViolation)")
 _facts = runbook.split("Facts to establish first\n", 1)[-1].split("\nThe in-AWS runner\n", 1)[0]
