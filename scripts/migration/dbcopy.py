@@ -1403,11 +1403,6 @@ def _float_paths(node, path="$"):
             yield from _float_paths(value, f"{path}[{i}]")
 
 
-def _hex(text):
-    # Data never appears in the SQL as text: nothing to quote or escape.
-    return "0x" + text.encode().hex() if text else "''"
-
-
 def exact_json_sql(conn):
     """UPDATE statements that restore doubles inside JSON, bit for bit.
 
@@ -1417,11 +1412,10 @@ def exact_json_sql(conn):
     is read exactly, so each such row gets one JSON_SET that puts every double
     back from a literal. MariaDB has no JSON type (it is text): nothing to do.
 
-    Returns "" when no row needs it, which is the usual case.
+    Returns a list, empty when no row needs it, which is the usual case.
     """
     if conn.flavour != "mysql":
-        return ""
-    tables = read_schema(conn)["tables"]
+        return []
     triggered = {
         row["event_object_table"]
         for row in _rows(
@@ -1432,43 +1426,52 @@ def exact_json_sql(conn):
         )
     }
     statements = []
-    for name, table in sorted(tables.items()):
-        keys = ", ".join(q(c) for c in table["primary_key"])
-        for column, spec in table["column"].items():
+    for name, table in sorted(read_schema(conn)["tables"].items()):
+        columns, key = table["column"], table["primary_key"]
+        # What an UPDATE of this table cannot do safely, if anything.
+        problem = ""
+        if not key or any(columns[k]["data_type"] not in INTEGER_TYPES for k in key):
+            # A text key cannot be matched for certain ('NULL', '1,2', latin1).
+            problem = "no integer primary key"
+        elif name in triggered:
+            problem = "an UPDATE trigger"
+        elif any("on update" in (c["extra"] or "").lower() for c in columns.values()):
+            problem = "an ON UPDATE column, which the repair would change"
+        for column, spec in columns.items():
             if spec["data_type"] != "json":
                 continue
             t, c = q(name), q(column)
-            lossy = f"CAST(CAST({c} AS CHAR) AS JSON) <> {c}"
-            if not keys or name in triggered:
-                if int(query(conn, f"SELECT COUNT(*) FROM {t} WHERE {lossy}")[0][0]):
-                    raise Refuse(
-                        f"{name}.{column} holds numbers that change when the server "
-                        "reads them back from text, and the tool cannot put them "
-                        "right: the table has "
-                        + ("an UPDATE trigger" if keys else "no primary key")
-                        + ". Copy this column another way.",
-                    )
-                continue
-            # ponytail: each UPDATE finds its row by a scan (the key is matched
-            # as text). Fine for the handful of rows this hits; use typed key
-            # columns if a table ever has thousands.
-            for key, text in query(
+            keys = ", ".join(q(k) for k in key) or "NULL"
+            for *ids, text in query(
                 conn,
-                f"SELECT CONCAT_WS(',', {keys}), CAST({c} AS CHAR) FROM {t} "
-                f"WHERE {lossy} ORDER BY {keys}",
+                f"SELECT {keys}, CAST({c} AS CHAR) FROM {t} "
+                f"WHERE CAST(CAST({c} AS CHAR) AS JSON) <> {c} ORDER BY {keys}",
             ):
                 sets = ", ".join(
-                    f"CONVERT({_hex(path)} USING utf8mb4), "
+                    f"CONVERT(0x{path.encode().hex()} USING utf8mb4), "
                     + (number if "e" in number.lower() else number + "E0")
                     for path, number in _float_paths(
                         json.loads(text, parse_float=_Float)
                     )
                 )
+                if not sets:
+                    # Not a double (a date or a blob inside JSON reads back as
+                    # a string): the text is copied as it always was, and
+                    # verify compares it.
+                    continue
+                if problem:
+                    raise Refuse(
+                        f"{name}.{column} holds numbers that change when the server "
+                        "reads them back from text, and the tool cannot put them "
+                        f"right: the table has {problem}. Copy this column another way.",
+                    )
+                if not all(re.fullmatch(r"-?\d+", i or "") for i in ids):
+                    raise Refuse(f"{name}: a primary key value is not an integer")
+                where = " AND ".join(f"{q(k)} = {i}" for k, i in zip(key, ids))
                 statements.append(
-                    f"UPDATE {t} SET {c} = JSON_SET({c}, {sets}) WHERE "
-                    f"CAST(CONCAT_WS(',', {keys}) AS BINARY) = CAST({_hex(key)} AS BINARY);\n"
+                    f"UPDATE {t} SET {c} = JSON_SET({c}, {sets}) WHERE {where};\n"
                 )
-    return "".join(statements)
+    return statements
 
 
 def step_dump(args):
@@ -1532,7 +1535,9 @@ def step_dump(args):
             f"values would change in the copy: {', '.join(lossy)}. Convert the "
             "column(s) to DOUBLE on the source first, or copy them another way.",
         )
-    exact = exact_json_sql(src).encode()
+    repairs = exact_json_sql(src)
+    # COMMIT: a target with autocommit off would roll the repairs back.
+    exact = "".join([*repairs, "COMMIT;\n"] if repairs else []).encode()
     options = list(DUMP_OPTIONS)
     if objects["PROCEDURE"] or objects["FUNCTION"]:
         options.append("--routines")
@@ -1618,7 +1623,7 @@ def step_dump(args):
         )
     say(
         f"dump: {len(objects['TABLE'])} tables, {size / 1e6:.1f} MB written to {path}\n"
-        f"dump: {exact.count(b'UPDATE ')} row(s) with a JSON number put back exactly\n"
+        f"dump: {len(repairs)} row(s) with a JSON number put back exactly\n"
         f"dump: sha256 {digest.hexdigest()}"
     )
     return 0
