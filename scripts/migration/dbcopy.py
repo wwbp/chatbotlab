@@ -1385,6 +1385,92 @@ def lossy_floats(conn):
     return found
 
 
+class _Float(str):
+    """A non-integer JSON number, kept as the text the server printed."""
+
+
+def _float_paths(node, path="$"):
+    """(JSON path, number text) for every non-integer number in a document."""
+    if isinstance(node, _Float):
+        yield path, node
+    elif isinstance(node, dict):
+        for key, value in node.items():
+            yield from _float_paths(
+                value, f"{path}.{json.dumps(key, ensure_ascii=False)}"
+            )
+    elif isinstance(node, list):
+        for i, value in enumerate(node):
+            yield from _float_paths(value, f"{path}[{i}]")
+
+
+def _hex(text):
+    # Data never appears in the SQL as text: nothing to quote or escape.
+    return "0x" + text.encode().hex() if text else "''"
+
+
+def exact_json_sql(conn):
+    """UPDATE statements that restore doubles inside JSON, bit for bit.
+
+    The server prints a JSON double exactly, but its JSON parser reads some
+    of them back one bit off (MySQL 8.0 and 8.4; 2026-12-01 rehearsal), so a
+    value can change on its way through the dump's text. A SQL number literal
+    is read exactly, so each such row gets one JSON_SET that puts every double
+    back from a literal. MariaDB has no JSON type (it is text): nothing to do.
+
+    Returns "" when no row needs it, which is the usual case.
+    """
+    if conn.flavour != "mysql":
+        return ""
+    tables = read_schema(conn)["tables"]
+    triggered = {
+        row["event_object_table"]
+        for row in _rows(
+            conn,
+            ["EVENT_OBJECT_TABLE"],
+            "TRIGGERS",
+            "TRIGGER_SCHEMA = DATABASE() AND EVENT_MANIPULATION = 'UPDATE'",
+        )
+    }
+    statements = []
+    for name, table in sorted(tables.items()):
+        keys = ", ".join(q(c) for c in table["primary_key"])
+        for column, spec in table["column"].items():
+            if spec["data_type"] != "json":
+                continue
+            t, c = q(name), q(column)
+            lossy = f"CAST(CAST({c} AS CHAR) AS JSON) <> {c}"
+            if not keys or name in triggered:
+                if int(query(conn, f"SELECT COUNT(*) FROM {t} WHERE {lossy}")[0][0]):
+                    raise Refuse(
+                        f"{name}.{column} holds numbers that change when the server "
+                        "reads them back from text, and the tool cannot put them "
+                        "right: the table has "
+                        + ("an UPDATE trigger" if keys else "no primary key")
+                        + ". Copy this column another way.",
+                    )
+                continue
+            # ponytail: each UPDATE finds its row by a scan (the key is matched
+            # as text). Fine for the handful of rows this hits; use typed key
+            # columns if a table ever has thousands.
+            for key, text in query(
+                conn,
+                f"SELECT CONCAT_WS(',', {keys}), CAST({c} AS CHAR) FROM {t} "
+                f"WHERE {lossy} ORDER BY {keys}",
+            ):
+                sets = ", ".join(
+                    f"CONVERT({_hex(path)} USING utf8mb4), "
+                    + (number if "e" in number.lower() else number + "E0")
+                    for path, number in _float_paths(
+                        json.loads(text, parse_float=_Float)
+                    )
+                )
+                statements.append(
+                    f"UPDATE {t} SET {c} = JSON_SET({c}, {sets}) WHERE "
+                    f"CAST(CONCAT_WS(',', {keys}) AS BINARY) = CAST({_hex(key)} AS BINARY);\n"
+                )
+    return "".join(statements)
+
+
 def step_dump(args):
     src = connect("source")
     args.record["source"] = src.describe()
@@ -1446,6 +1532,7 @@ def step_dump(args):
             f"values would change in the copy: {', '.join(lossy)}. Convert the "
             "column(s) to DOUBLE on the source first, or copy them another way.",
         )
+    exact = exact_json_sql(src).encode()
     options = list(DUMP_OPTIONS)
     if objects["PROCEDURE"] or objects["FUNCTION"]:
         options.append("--routines")
@@ -1481,6 +1568,11 @@ def step_dump(args):
                 digest.update(chunk)
                 size += len(chunk)
                 tail = (tail + chunk)[-200:]
+            # After the dump's own last line, so the rows exist and the
+            # session is back to its defaults. Part of the file: one checksum.
+            out.write(exact)
+            digest.update(exact)
+            size += len(exact)
             out.flush()
             os.fsync(out.fileno())
     except BaseException as error:
@@ -1526,6 +1618,7 @@ def step_dump(args):
         )
     say(
         f"dump: {len(objects['TABLE'])} tables, {size / 1e6:.1f} MB written to {path}\n"
+        f"dump: {exact.count(b'UPDATE ')} row(s) with a JSON number put back exactly\n"
         f"dump: sha256 {digest.hexdigest()}"
     )
     return 0

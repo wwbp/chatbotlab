@@ -426,7 +426,7 @@ def test_a_double_inside_json_is_copied_exactly(same_flavour, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "ddl, why",
+    ("ddl", "why"),
     [
         ("CREATE TABLE mig_json (id INT, j JSON)", "primary key"),
         (
@@ -453,7 +453,8 @@ def test_json_that_cannot_be_copied_exactly_is_refused(
     finally:
         admin(SRC, "DROP TABLE mig_json", SRC_DB)
     assert result.returncode == 2, result.stdout + result.stderr
-    assert "mig_json.j" in result.stderr and why in result.stderr
+    assert "mig_json.j" in result.stderr
+    assert why in result.stderr
     assert not (tmp_path / "dump.sql").exists()
 
 
