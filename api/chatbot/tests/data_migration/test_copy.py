@@ -404,7 +404,9 @@ def test_a_double_inside_json_is_copied_exactly(same_flavour, tmp_path):
         "CREATE TABLE mig_json (id INT PRIMARY KEY, j JSON);"
         "INSERT INTO mig_json VALUES "
         f"""(1, JSON_OBJECT('k', {a}, 'é "q" key', JSON_ARRAY('x', {b}, CAST('true' AS JSON), NULL))),"""
-        f"(2, CAST({b} AS JSON)), (3, '{{\"k\": 0.5}}'), (4, NULL)",
+        f"(2, CAST({b} AS JSON)), (3, '{{\"k\": 0.5}}'), (4, NULL),"
+        # Reads back as a string, not a number: copied as text, as before.
+        "(5, JSON_OBJECT('t', TIMESTAMP'2020-01-02 03:04:05'))",
         SRC_DB,
     )
     reset_target()
@@ -423,6 +425,8 @@ def test_a_double_inside_json_is_copied_exactly(same_flavour, tmp_path):
         DST_DB,
     )
     assert exact == [["1", "1", "BOOLEAN"], ["1"]]
+    # A target with autocommit off must keep the repairs too.
+    assert (tmp_path / "dump.sql").read_bytes().endswith(b"COMMIT;\n")
 
 
 @pytest.mark.parametrize(
@@ -430,10 +434,25 @@ def test_a_double_inside_json_is_copied_exactly(same_flavour, tmp_path):
     [
         ("CREATE TABLE mig_json (id INT, j JSON)", "primary key"),
         (
-            "CREATE TABLE mig_json (id INT PRIMARY KEY, j JSON);"
-            "CREATE TRIGGER mig_json_bu BEFORE UPDATE ON mig_json "
-            "FOR EACH ROW SET NEW.id = NEW.id",
+            (
+                "CREATE TABLE mig_json (id INT PRIMARY KEY, j JSON);"
+                "CREATE TRIGGER mig_json_bu BEFORE UPDATE ON mig_json "
+                "FOR EACH ROW SET NEW.id = NEW.id"
+            ),
             "trigger",
+        ),
+        # A text key cannot be matched safely ('1,2' + '3' against '1' + '2,3').
+        (
+            "CREATE TABLE mig_json (id VARCHAR(9) PRIMARY KEY, j JSON)",
+            "integer primary key",
+        ),
+        # The repair is an UPDATE: it would move this column to the restore time.
+        (
+            (
+                "CREATE TABLE mig_json (id INT PRIMARY KEY, j JSON, ts TIMESTAMP "
+                "DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP)"
+            ),
+            "ON UPDATE",
         ),
     ],
 )
@@ -444,7 +463,7 @@ def test_json_that_cannot_be_copied_exactly_is_refused(
         pytest.skip("MariaDB stores JSON as text, which is copied byte for byte")
     admin(
         SRC,
-        f"{ddl}; INSERT INTO mig_json VALUES (1, JSON_OBJECT('k', {LOSSY[0]}))",
+        f"{ddl}; INSERT INTO mig_json (id, j) VALUES (1, JSON_OBJECT('k', {LOSSY[0]}))",
         SRC_DB,
     )
     snapshot(tmp_path)
