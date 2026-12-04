@@ -1870,17 +1870,16 @@ for name, policy in policies.items():
         # saved configurations (resources/templates/) or shared runtime files.
         for key in ("meetlab-v2/app.zip", "twilio-texet/app.zip",
                     "resources/environments/logs/publish/e-other/i-0123/access.log.gz",
-                    *(f"resources/environments/logs/deployments/{i}/eb.log" for i in LIVE_EB_ENVIRONMENT_IDS),
+                    *(f"resources/environments/logs/deployments/{i}/eb.log" for i in (*LIVE_EB_ENVIRONMENT_IDS, *OTHER_EB_ENVIRONMENT_IDS)),
                     "resources/templates/meetlab-v2/saved", "resources/_runtime/_embedded_extensions/twilio-texet/x"):
             for action in _env_actions:
                 check(not allows(policy, action, f"{EB_BUCKET}/{key}"),
                       f"{fname}.json: must not allow {action} on another application's '{key}', even through Elastic Beanstalk")
-        for env_id in LIVE_EB_ENVIRONMENT_IDS:
-            check(denies(policy, "*", f"{EB_BUCKET}/resources/environments/{env_id}/_runtime/versions/manifest_1"),
-                  f"{fname}.json: must deny everything in the live environment's folder resources/environments/{env_id}/")
-        for env_id in OTHER_EB_ENVIRONMENT_IDS:
-            check(denies(policy, "*", f"{EB_BUCKET}/resources/environments/{env_id}/_runtime/versions/manifest_1"),
-                  f"{fname}.json: must deny everything in another project's environment folder resources/environments/{env_id}/")
+        # Two keys per folder: a Deny narrowed to one part of it must fail.
+        for env_id in (*LIVE_EB_ENVIRONMENT_IDS, *OTHER_EB_ENVIRONMENT_IDS):
+            for key in ("_runtime/versions/manifest_1", "x"):
+                check(denies(policy, "*", f"{EB_BUCKET}/resources/environments/{env_id}/{key}"),
+                      f"{fname}.json: must deny everything in the existing environment folder resources/environments/{env_id}/")
         check(not allows(policy, "ec2:ModifyLaunchTemplate", _lt) or allows_tagged(policy, "ec2:ModifyLaunchTemplate", _lt, own_tags_)
               and not allows_existing(policy, "ec2:ModifyLaunchTemplate", _lt, {}),
               f"{fname}.json: ec2:ModifyLaunchTemplate (default version) stays on its own tagged templates")
