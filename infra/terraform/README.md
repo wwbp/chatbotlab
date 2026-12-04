@@ -364,17 +364,34 @@ Residual risks, accepted for now:
   delete in every one of those folders directly, not only through Elastic
   Beanstalk: with the grant through Elastic Beanstalk only (`aws:CalledVia`),
   environment updates were refused `s3:GetObjectAcl`. The ids are random, so
-  the folders cannot be told apart by name. A malicious approved run could
-  read or delete another environment's deployed files. That reaches other
-  projects and, from the test role, production. The bucket has no
-  versioning, so a deleted file is gone. Still blocked: the live ChatbotLab
-  folders (denied by environment id), the other applications' source bundles
+  the folders cannot be told apart by name. Every environment that exists
+  in the account today is denied by its id (`DenyOtherEnvironmentFolders`):
+  the two live ChatbotLab ones and the other projects' three (twilio-texet
+  `bot-prod` and `twilio-staging`, xetex `production`). What is left: an
+  environment made later, by another project or by the other ChatbotLab
+  stack. A malicious approved run could read, overwrite or delete its
+  deployed files (the bucket has no versioning). So **add each new
+  environment's id to both roles' `DenyOtherEnvironmentFolders`, except the
+  role's own**: the new production environment's id goes into the test
+  role's list as soon as M5 has built it. Also blocked: the other applications' source bundles
   (`<application>/`), every environment's logs
   (`resources/environments/logs/`) and saved configurations
   (`resources/templates/`). ACL changes (`s3:PutObjectAcl`) and the bucket
   policy are allowed only through Elastic Beanstalk. The bucket has no
   public-access block, so a direct ACL write could make a file public; that
   is why it is not granted directly. Separate AWS accounts remove this.
+- **Deployment manifests, read by the instance role** (boundary): Elastic
+  Beanstalk's engine on each instance downloads its deployment manifest
+  (`resources/environments/e-<random id>/_runtime/versions/manifest_*` in the
+  shared bucket) with the instance role, before it installs the proxy, the
+  health agent and the application. The ids are random, so the boundary lets
+  the roles the stack creates read (`s3:GetObject`, never write) every
+  environment's manifests (any key that contains
+  `/_runtime/versions/manifest_`), the live ChatbotLab environments' and,
+  from test, production's included: the boundary has no room to deny them by
+  id. A manifest names an application, a version label and where its bundle
+  is; the deployed code next to it stays out of reach, except the role's own
+  application's. Separate AWS accounts remove this.
 - **Reads of an Elastic Beanstalk stack that does not exist yet** (edge
   policy): allowed on `stack/awseb-*` only while the stack has no
   `elasticbeanstalk:environment-id` tag. This relies on CloudFormation
@@ -395,6 +412,15 @@ Residual risks, accepted for now:
   authorised on the source ARN too: confirm with
   `aws iam simulate-principal-policy` at the first apply that neither role
   can use another project's database or snapshot as a source.
+- **CloudFront read** (`ReadDistribution`, in the abac policy file only because it has room): each apply role may
+  `cloudfront:GetDistribution` any distribution in the account, with or
+  without tags. A deleted distribution has no tags, so a read allowed only by
+  tag answers 403 where Terraform expects 404, and Terraform then cannot drop
+  the distribution from its state: every later plan stops (the test destroy
+  of 2026-12-04 needed a `terraform state rm` by hand). The read returns
+  another project's distribution settings (origins, behaviours): no data, and
+  no secret as long as no distribution keeps one in an origin custom header
+  (none did on 2026-12-04). Updates and deletes stay tag-scoped (checked).
 - **CloudFront tag-on-create** (`TagOnCreateCloudFront`): a new distribution
   has no tags when it is created with tags, so each apply role may
   `cloudfront:TagResource` any distribution with neither a `Project` nor an

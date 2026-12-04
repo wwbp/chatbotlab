@@ -2,6 +2,12 @@
   "Version": "2012-10-17",
   "Statement": [
     {
+      "Sid": "ReadDistribution",
+      "Effect": "Allow",
+      "Action": "cloudfront:GetDistribution",
+      "Resource": "arn:aws:cloudfront::<ACCOUNT_ID>:distribution/*"
+    },
+    {
       "Sid": "CreateTagged",
       "Effect": "Allow",
       "Action": [

@@ -795,6 +795,11 @@ EB_BUCKET = "arn:aws:s3:::elasticbeanstalk-us-east-1-<ACCOUNT_ID>"
 LIVE_EB_ENVIRONMENTS = {"humanlikebot-env", "humanlike-bot-development-env"}
 # Their folders in the shared bucket (resources/environments/<environment id>/).
 LIVE_EB_ENVIRONMENT_IDS = ("e-hi2xupzzmm", "e-mfxtjckzpm")
+# The other projects' Elastic Beanstalk environments in this account
+# (twilio-texet bot-prod and twilio-staging, xetex production; listed
+# 2026-12-04). Their folders sit next to ours in the shared bucket, and a
+# write there would change the code those sites run.
+OTHER_EB_ENVIRONMENT_IDS = ("e-nc3yrdpgpm", "e-4ccbtecffr", "e-dphttajwbr")
 # A grant only Elastic Beanstalk can use, acting for the role (aws:CalledVia).
 via_eb = lambda st: (st.get("Condition", {}).get("ForAnyValue:StringEquals", {}).get("aws:CalledVia")
                      == "elasticbeanstalk.amazonaws.com")
@@ -1585,6 +1590,24 @@ for name, policy in policies.items():
               f"{fname}.json: must not allow cloudfront:TagResource on another project's tagged distribution")
         for live in [a for a in LIVE_SAMPLES if ":distribution/" in a]:
             check(denies(policy, "cloudfront:TagResource", live), f"{fname}.json: must deny cloudfront:TagResource on {live}")
+        # A deleted distribution has no tags, so a read allowed only by tag
+        # answers 403, not 404; Terraform then cannot drop it from the state
+        # and every later plan stops (the test destroy of 2026-12-04). The
+        # one read Terraform makes is allowed without a tag. Decision
+        # (README): it returns any distribution's settings; no secret is
+        # kept there (no origin custom headers). Writes stay tag-scoped.
+        _gone = "arn:aws:cloudfront::<ACCOUNT_ID>:distribution/EGONE"
+        check(allows_untagged(policy, "cloudfront:GetDistribution", _gone, environment),
+              f"{fname}.json: must allow cloudfront:GetDistribution on a deleted (untagged) distribution")
+        # Exactly that read: every CloudFront action a statement with no
+        # condition grants on a distribution. One more (UntagResource,
+        # CreateInvalidation) would reach other projects' distributions.
+        _open = {a for st in policy["Statement"]
+                 if st.get("Effect") == "Allow" and "Condition" not in st
+                 and any(fnmatchcase(_gone, r) for r in as_list(st.get("Resource", [])))
+                 for a in as_list(st.get("Action", [])) if a.lower().startswith("cloudfront:")}
+        check(_open == {"cloudfront:GetDistribution", "cloudfront:List*"} | (UNTAGGABLE_ACTIONS - {"cloudwatch:PutMetricData"}),
+              f"{fname}.json: with no condition, a distribution may only be read (GetDistribution, List*), found {sorted(_open)}")
         # RequestCertificate with tags (default_tags) authorises
         # acm:AddTagsToCertificate on the new certificate, which has no tags
         # yet: the same pattern and the same accepted residual as CloudFront.
@@ -1855,6 +1878,9 @@ for name, policy in policies.items():
         for env_id in LIVE_EB_ENVIRONMENT_IDS:
             check(denies(policy, "*", f"{EB_BUCKET}/resources/environments/{env_id}/_runtime/versions/manifest_1"),
                   f"{fname}.json: must deny everything in the live environment's folder resources/environments/{env_id}/")
+        for env_id in OTHER_EB_ENVIRONMENT_IDS:
+            check(denies(policy, "*", f"{EB_BUCKET}/resources/environments/{env_id}/_runtime/versions/manifest_1"),
+                  f"{fname}.json: must deny everything in another project's environment folder resources/environments/{env_id}/")
         check(not allows(policy, "ec2:ModifyLaunchTemplate", _lt) or allows_tagged(policy, "ec2:ModifyLaunchTemplate", _lt, own_tags_)
               and not allows_existing(policy, "ec2:ModifyLaunchTemplate", _lt, {}),
               f"{fname}.json: ec2:ModifyLaunchTemplate (default version) stays on its own tagged templates")
@@ -2071,6 +2097,46 @@ for name, policy in policies.items():
                   f"must be {'allowed' if expected else 'refused'}")
         check(denies(policy, "s3:GetObject", sample_arns(environment)["state"]),
               f"{fname}.json: must explicitly deny the Terraform state to the roles the stack creates")
+        # Elastic Beanstalk's engine on the instance downloads its deployment
+        # manifest (resources/environments/e-<id>/_runtime/versions/manifest_*)
+        # with the instance role before it installs the proxy, the health
+        # agent and the application. The boundary refused that read, so the
+        # test environment's instance never served anything (502, "has not
+        # sent any data since launch"). Read only: an instance that could
+        # write there could replace another environment's deployed files.
+        _manifest = f"{EB_BUCKET}/resources/environments/e-abc123/_runtime/versions/manifest_1"
+        check(allows(policy, "s3:GetObject", _manifest),
+              f"{fname}.json: the instance role must be able to read its deployment manifest ({_manifest})")
+        check(not any("Condition" in st for st in matching(policy, "Allow", "s3:GetObject", _manifest)),
+              f"{fname}.json: the manifest read must not depend on a condition")
+        for action, arn in (("s3:GetObject", f"{EB_BUCKET}/resources/environments/e-abc123/_runtime/_versions/<PREFIX>-{environment}/app-1"),
+                            ("elasticbeanstalk:PutInstanceStatistics", own["eb-env"]),
+                            ("logs:PutLogEvents", f"arn:aws:logs:us-east-1:<ACCOUNT_ID>:log-group:/aws/elasticbeanstalk/<PREFIX>-{environment}-env/var/log/eb-engine.log:log-stream:i-0123")):
+            check(allows(policy, action, arn), f"{fname}.json: the instance role needs {action} on {arn}")
+        check(not allows(policy, "logs:PutLogEvents", "arn:aws:logs:us-east-1:<ACCOUNT_ID>:log-group:/aws/elasticbeanstalk/meetlab-v2-env/var/log/eb-engine.log:log-stream:i-0123"),
+              f"{fname}.json: roles the stack creates must not write another project's log group")
+        for arn in ("arn:aws:s3:::someone-elses-bucket/a/_runtime/versions/manifest_1",
+                    "arn:aws:s3:::elasticbeanstalk-us-east-1-999999999999/resources/environments/e-x/_runtime/versions/manifest_1"):
+            check(not allows(policy, "s3:GetObject", arn), f"{fname}.json: manifests only in this account's elasticbeanstalk bucket, not {arn}")
+        for action in ("s3:PutObject", "s3:DeleteObject", "s3:PutObjectAcl", "s3:GetObjectAcl", "s3:GetObjectVersion",
+                       "s3:DeleteObjectVersion", "s3:PutObjectTagging"):
+            check(not allows(policy, action, _manifest),
+                  f"{fname}.json: roles the stack creates must not {action} in an environment folder")
+        for key in ("resources/environments/logs/publish/e-other/i-0123/access.log.gz", "meetlab-v2/app.zip",
+                    "resources/_runtime/_embedded_extensions/twilio-texet/x", "backend.zip",
+                    # Only the manifests: not the deployed code next to them.
+                    "resources/environments/e-other/_runtime/_versions/meetlab-v2/app-1",
+                    "resources/environments/e-other/_runtime/_embedded_extensions/meetlab-v2/0a1b",
+                    "resources/environments/e-other/anything-else",
+                    "resources/environments/e-other/_runtime/versions/other",
+                    "resources/environments/e-other/_runtime/manifest_1",
+                    "resources/environments/e-other/manifest_1"):
+            check(not allows(policy, "s3:GetObject", f"{EB_BUCKET}/{key}"),
+                  f"{fname}.json: roles the stack creates must not read '{key}' in the shared elasticbeanstalk bucket")
+        for key in ("resources/environments/e-live1/_runtime/_versions/humanlikebot/app-1",
+                    *(f"resources/environments/e-abc123/_runtime/_versions/<PREFIX>-{o}/app-1" for o in others if o != "staging")):
+            check(denies(policy, "s3:GetObject", f"{EB_BUCKET}/{key}"),
+                  f"{fname}.json: must deny the deployed bundle '{key}' (live deployment or other environment)")
         for action in ("iam:CreateRole", "iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:CreatePolicyVersion",
                        "iam:CreateUser", "iam:CreateAccessKey"):
             check(not allows(policy, action, "arn:aws:iam::<ACCOUNT_ID>:role/<PREFIX>-x"),
@@ -2489,6 +2555,17 @@ check("VpcSecurityGroups[].VpcSecurityGroupId" in runbook,
 _step6 = runbook.split("6. **Empty the new database.**", 1)[-1].split("\n7. ", 1)[0]
 check("describe-network-interfaces" in _step6 and "app-instances" in _step6,
       "data-migration.rst: before emptying the target, prove the new app has no instance (no ENI in its group)")
+# Closing the window removes the runner's security group while the database's
+# group still has an inline rule naming it. Without create_before_destroy,
+# Terraform deletes the runner's group first and AWS refuses
+# (DependencyViolation, the 2026-12-01 rehearsal); with it, the database's
+# group is updated first.
+_runner_sg = (TERRAFORM / "migration.tf").read_text().split(
+    'resource "aws_security_group" "migration_runner" {', 1)[-1].split("\n}\n", 1)[0]
+_runner_sg = re.sub(r"(?m)^\s*#.*$", "", _runner_sg)  # a commented-out block must not count
+check(re.search(r"lifecycle\s*{[^}]*create_before_destroy\s*=\s*true", _runner_sg),
+      "migration.tf: aws_security_group.migration_runner needs create_before_destroy = true, or closing the "
+      "window deletes it before the database's rule that names it is removed (DependencyViolation)")
 _facts = runbook.split("Facts to establish first\n", 1)[-1].split("\nThe in-AWS runner\n", 1)[0]
 check("DBParameterGroups" in _facts,
       "data-migration.rst: confirm the old database runs the default parameter group (the restored copy does)")
