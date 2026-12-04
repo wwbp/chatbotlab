@@ -60,12 +60,15 @@
       }
     },
     {
-      "Sid": "DenyHandBuiltLiveEnvironmentFolders",
+      "Sid": "DenyOtherEnvironmentFolders",
       "Effect": "Deny",
       "Action": "*",
       "Resource": [
         "arn:aws:s3:::elasticbeanstalk-*/resources/environments/e-hi2xupzzmm/*",
-        "arn:aws:s3:::elasticbeanstalk-*/resources/environments/e-mfxtjckzpm/*"
+        "arn:aws:s3:::elasticbeanstalk-*/resources/environments/e-mfxtjckzpm/*",
+        "arn:aws:s3:::elasticbeanstalk-*/resources/environments/e-nc3yrdpgpm/*",
+        "arn:aws:s3:::elasticbeanstalk-*/resources/environments/e-4ccbtecffr/*",
+        "arn:aws:s3:::elasticbeanstalk-*/resources/environments/e-dphttajwbr/*"
       ]
     },
     {

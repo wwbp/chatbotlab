@@ -795,6 +795,11 @@ EB_BUCKET = "arn:aws:s3:::elasticbeanstalk-us-east-1-<ACCOUNT_ID>"
 LIVE_EB_ENVIRONMENTS = {"humanlikebot-env", "humanlike-bot-development-env"}
 # Their folders in the shared bucket (resources/environments/<environment id>/).
 LIVE_EB_ENVIRONMENT_IDS = ("e-hi2xupzzmm", "e-mfxtjckzpm")
+# The other projects' Elastic Beanstalk environments in this account
+# (twilio-texet bot-prod and twilio-staging, xetex production; listed
+# 2026-12-04). Their folders sit next to ours in the shared bucket, and a
+# write there would change the code those sites run.
+OTHER_EB_ENVIRONMENT_IDS = ("e-nc3yrdpgpm", "e-4ccbtecffr", "e-dphttajwbr")
 # A grant only Elastic Beanstalk can use, acting for the role (aws:CalledVia).
 via_eb = lambda st: (st.get("Condition", {}).get("ForAnyValue:StringEquals", {}).get("aws:CalledVia")
                      == "elasticbeanstalk.amazonaws.com")
@@ -1794,17 +1799,52 @@ for name, policy in policies.items():
                   f"{fname}.json: must not run instances in another project's {res.split('/')[0]}")
         # The shared bucket. Elastic Beanstalk keeps each environment's files
         # under resources/ (a random environment id, so no name of ours), and
-        # rewrites the bucket policy on every create and terminate. Only
-        # through Elastic Beanstalk, never by the role directly; never the
-        # other applications' source bundles; never the live folders.
+        # rewrites the bucket policy on every create and terminate. The bucket
+        # policy only through Elastic Beanstalk, never by the role directly;
+        # never the other applications' source bundles; never the live folders.
         _env_file = f"{EB_BUCKET}/resources/environments/e-abc123/_runtime/versions/manifest_1"
         _env_actions = ("s3:GetObject", "s3:GetObjectAcl", "s3:PutObject", "s3:PutObjectAcl", "s3:DeleteObject")
         _direct = {"Statement": [st for st in policy["Statement"] if not via_eb(st)]}
-        for action, arn in (("s3:PutBucketPolicy", EB_BUCKET), *((a, _env_file) for a in _env_actions)):
-            check(any(via_eb(st) for st in matching(policy, "Allow", action, arn)),
-                  f"{fname}.json: Elastic Beanstalk needs {action} on {arn}: allow it with aws:CalledVia elasticbeanstalk.amazonaws.com")
-            check(not allows(_direct, action, arn),
-                  f"{fname}.json: {action} on {arn} only through Elastic Beanstalk (aws:CalledVia)")
+        check(any(via_eb(st) for st in matching(policy, "Allow", "s3:PutBucketPolicy", EB_BUCKET)),
+              f"{fname}.json: Elastic Beanstalk needs s3:PutBucketPolicy on {EB_BUCKET}: allow it with aws:CalledVia elasticbeanstalk.amazonaws.com")
+        check(not allows(_direct, "s3:PutBucketPolicy", EB_BUCKET),
+              f"{fname}.json: s3:PutBucketPolicy on {EB_BUCKET} only through Elastic Beanstalk (aws:CalledVia)")
+        # Three updates of the environment were refused s3:GetObjectAcl with
+        # the environment folders granted through Elastic Beanstalk only
+        # (aws:CalledVia); S3 does not say on which object and CloudTrail does
+        # not record object calls. So the object calls are granted directly,
+        # as AWS's AdministratorAccess-AWSElasticBeanstalk grants them, but
+        # only where Elastic Beanstalk keeps this application's files: the
+        # environment folders, the application's own keys and a read of the
+        # bucket's marker file.
+        for action in _env_actions:
+            if action == "s3:PutObjectAcl":
+                continue
+            check(allows(_direct, action, _env_file),
+                  f"{fname}.json: Elastic Beanstalk needs {action} on {_env_file}: allow it without a condition")
+            check(allows(_direct, action, own["eb-version"]),
+                  f"{fname}.json: must allow {action} on its own application's keys in the elasticbeanstalk bucket")
+        # Not the ACL writes: the shared bucket has no public-access block and
+        # ACLs are enabled, so a direct s3:PutObjectAcl could make another
+        # project's files public. Only through Elastic Beanstalk.
+        for arn in (_env_file, own["eb-version"]):
+            check(any(via_eb(st) for st in matching(policy, "Allow", "s3:PutObjectAcl", arn)),
+                  f"{fname}.json: Elastic Beanstalk needs s3:PutObjectAcl on {arn}: allow it with aws:CalledVia elasticbeanstalk.amazonaws.com")
+            check(not allows(_direct, "s3:PutObjectAcl", arn),
+                  f"{fname}.json: s3:PutObjectAcl on {arn} only through Elastic Beanstalk (aws:CalledVia)")
+        check(not any("elasticbeanstalk" in r or fnmatchcase(f"{EB_BUCKET}/x", r) for st in _direct["Statement"]
+                      if st.get("Effect") == "Allow" and any(fnmatchcase("s3:putobjectacl", a.lower()) for a in as_list(st.get("Action", [])))
+                      for r in as_list(st["Resource"])),
+              f"{fname}.json: s3:PutObjectAcl anywhere in the shared elasticbeanstalk bucket only through Elastic Beanstalk (aws:CalledVia)")
+        _marker = f"{EB_BUCKET}/.elasticbeanstalk"
+        for action in ("s3:GetObject", "s3:GetObjectAcl"):
+            check(allows(_direct, action, _marker), f"{fname}.json: must allow {action} on the bucket's marker file {_marker}")
+        for action in ("s3:PutObject", "s3:PutObjectAcl", "s3:DeleteObject"):
+            check(not allows(policy, action, _marker), f"{fname}.json: must not allow {action} on the shared marker file {_marker}")
+        for st in policy["Statement"]:
+            if st.get("Effect") == "Allow" and any("elasticbeanstalk-" in r for r in as_list(st.get("Resource", []))):
+                check(not any("*" in a for a in as_list(st.get("Action", []))),
+                      f"{fname}.json: {st.get('Sid')}: name each S3 action on the shared elasticbeanstalk bucket (no wildcard)")
         for action in ("s3:DeleteBucket", "s3:DeleteBucketPolicy", "s3:PutBucketAcl", "s3:PutBucketPublicAccessBlock"):
             check(not allows(policy, action, EB_BUCKET), f"{fname}.json: must not allow {action} on the shared elasticbeanstalk bucket")
         # The first update of the environment without AWS's broad policy was
@@ -1814,10 +1854,6 @@ for name, policy in policies.items():
         # stay with Elastic Beanstalk by name: aws:ViaAWSService would also
         # let a CloudFormation stack (which the role may create) put any
         # bucket policy.
-        check(allows(_direct, "s3:GetObjectAcl", own["eb-version"]),
-              f"{fname}.json: must allow s3:GetObjectAcl on its own application's keys in the elasticbeanstalk bucket")
-        check(not allows(policy, "s3:PutObjectAcl", own["eb-version"]),
-              f"{fname}.json: nothing has asked for s3:PutObjectAcl on the application's keys: do not allow it")
         check(not allows(_direct, "s3:GetObjectAcl", f"{EB_BUCKET}/meetlab-v2/app.zip"),
               f"{fname}.json: s3:GetObjectAcl only on its own application's keys")
         check(not any(st.get("Condition", {}).get("Bool", {}).get("aws:ViaAWSService") and not st["Condition"].get("StringEquals")
@@ -1834,14 +1870,16 @@ for name, policy in policies.items():
         # saved configurations (resources/templates/) or shared runtime files.
         for key in ("meetlab-v2/app.zip", "twilio-texet/app.zip",
                     "resources/environments/logs/publish/e-other/i-0123/access.log.gz",
-                    *(f"resources/environments/logs/deployments/{i}/eb.log" for i in LIVE_EB_ENVIRONMENT_IDS),
+                    *(f"resources/environments/logs/deployments/{i}/eb.log" for i in (*LIVE_EB_ENVIRONMENT_IDS, *OTHER_EB_ENVIRONMENT_IDS)),
                     "resources/templates/meetlab-v2/saved", "resources/_runtime/_embedded_extensions/twilio-texet/x"):
             for action in _env_actions:
                 check(not allows(policy, action, f"{EB_BUCKET}/{key}"),
                       f"{fname}.json: must not allow {action} on another application's '{key}', even through Elastic Beanstalk")
-        for env_id in LIVE_EB_ENVIRONMENT_IDS:
-            check(denies(policy, "*", f"{EB_BUCKET}/resources/environments/{env_id}/_runtime/versions/manifest_1"),
-                  f"{fname}.json: must deny everything in the live environment's folder resources/environments/{env_id}/")
+        # Two keys per folder: a Deny narrowed to one part of it must fail.
+        for env_id in (*LIVE_EB_ENVIRONMENT_IDS, *OTHER_EB_ENVIRONMENT_IDS):
+            for key in ("_runtime/versions/manifest_1", "x"):
+                check(denies(policy, "*", f"{EB_BUCKET}/resources/environments/{env_id}/{key}"),
+                      f"{fname}.json: must deny everything in the existing environment folder resources/environments/{env_id}/")
         check(not allows(policy, "ec2:ModifyLaunchTemplate", _lt) or allows_tagged(policy, "ec2:ModifyLaunchTemplate", _lt, own_tags_)
               and not allows_existing(policy, "ec2:ModifyLaunchTemplate", _lt, {}),
               f"{fname}.json: ec2:ModifyLaunchTemplate (default version) stays on its own tagged templates")
@@ -1932,7 +1970,8 @@ for name, policy in policies.items():
             check(not allows(policy, action, own[what].replace(f"<PREFIX>-{environment}", "someone-else")),
                   f"{fname}.json: {action} must be limited to <PREFIX>-{environment} names")
         # The shared Elastic Beanstalk bucket: only this application's keys.
-        for key in ("humanlikebot/app.zip", "resources/environments/e-live/x", "meetlab-v2/app.zip",
+        for key in ("humanlikebot/app.zip", "resources/environments/logs/publish/e-live/x", "meetlab-v2/app.zip",
+                    "1718816789469-backend.zip",
                     *(f"<PREFIX>-{o}/app.zip" for o in others)):
             check(not allows({"Statement": [st for st in policy["Statement"] if not via_eb(st)]}, "s3:PutObject", f"{EB_BUCKET}/{key}"),
                   f"{fname}.json: must not write '{key}' in the shared elasticbeanstalk bucket")

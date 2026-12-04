@@ -361,17 +361,25 @@ Residual risks, accepted for now:
   the account keeps files in `elasticbeanstalk-<region>-<account>`, and
   Elastic Beanstalk keeps each environment's files in
   `resources/environments/e-<random id>/`. The apply role may read, write and
-  delete in those folders, and put the bucket policy, only through Elastic
-  Beanstalk (`aws:CalledVia`), never directly. The ids are random, so the
-  folders cannot be told apart by name: a malicious approved run could ask
-  Elastic Beanstalk to deploy a file from another environment's folder into
-  its own environment (and so read that application's deployed code), or to
-  delete one (the bucket has no versioning). That reaches other projects and,
-  from the test role, production. The live ChatbotLab folders are denied by
-  environment id. Not granted at all: the other applications' source bundles
+  delete in every one of those folders directly, not only through Elastic
+  Beanstalk: with the grant through Elastic Beanstalk only (`aws:CalledVia`),
+  environment updates were refused `s3:GetObjectAcl`. The ids are random, so
+  the folders cannot be told apart by name. Every environment that exists
+  in the account today is denied by its id (`DenyOtherEnvironmentFolders`):
+  the two live ChatbotLab ones and the other projects' three (twilio-texet
+  `bot-prod` and `twilio-staging`, xetex `production`). What is left: an
+  environment made later, by another project or by the other ChatbotLab
+  stack. A malicious approved run could read, overwrite or delete its
+  deployed files (the bucket has no versioning). So **add each new
+  environment's id to both roles' `DenyOtherEnvironmentFolders`, except the
+  role's own**: the new production environment's id goes into the test
+  role's list as soon as M5 has built it. Also blocked: the other applications' source bundles
   (`<application>/`), every environment's logs
   (`resources/environments/logs/`) and saved configurations
-  (`resources/templates/`). Separate AWS accounts remove this.
+  (`resources/templates/`). ACL changes (`s3:PutObjectAcl`) and the bucket
+  policy are allowed only through Elastic Beanstalk. The bucket has no
+  public-access block, so a direct ACL write could make a file public; that
+  is why it is not granted directly. Separate AWS accounts remove this.
 - **Deployment manifests, read by the instance role** (boundary): Elastic
   Beanstalk's engine on each instance downloads its deployment manifest
   (`resources/environments/e-<random id>/_runtime/versions/manifest_*` in the
@@ -404,7 +412,7 @@ Residual risks, accepted for now:
   authorised on the source ARN too: confirm with
   `aws iam simulate-principal-policy` at the first apply that neither role
   can use another project's database or snapshot as a source.
-- **CloudFront read** (`ReadDistribution`): each apply role may
+- **CloudFront read** (`ReadDistribution`, in the abac policy file only because it has room): each apply role may
   `cloudfront:GetDistribution` any distribution in the account, with or
   without tags. A deleted distribution has no tags, so a read allowed only by
   tag answers 403 where Terraform expects 404, and Terraform then cannot drop
