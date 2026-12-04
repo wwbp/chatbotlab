@@ -1585,6 +1585,18 @@ for name, policy in policies.items():
               f"{fname}.json: must not allow cloudfront:TagResource on another project's tagged distribution")
         for live in [a for a in LIVE_SAMPLES if ":distribution/" in a]:
             check(denies(policy, "cloudfront:TagResource", live), f"{fname}.json: must deny cloudfront:TagResource on {live}")
+        # A deleted distribution has no tags, so a read allowed only by tag
+        # answers 403, not 404; Terraform then cannot drop it from the state
+        # and every later plan stops (the test destroy of 2026-12-04). The
+        # one read Terraform makes is allowed without a tag. Decision
+        # (README): it returns any distribution's settings; no secret is
+        # kept there (no origin custom headers). Writes stay tag-scoped.
+        _gone = "arn:aws:cloudfront::<ACCOUNT_ID>:distribution/EGONE"
+        check(allows_untagged(policy, "cloudfront:GetDistribution", _gone, environment),
+              f"{fname}.json: must allow cloudfront:GetDistribution on a deleted (untagged) distribution")
+        for write in ("cloudfront:UpdateDistribution", "cloudfront:DeleteDistribution", "cloudfront:GetDistributionConfig"):
+            check(not allows_untagged(policy, write, _gone, environment),
+                  f"{fname}.json: {write} must stay limited to this stack's tagged distributions")
         # RequestCertificate with tags (default_tags) authorises
         # acm:AddTagsToCertificate on the new certificate, which has no tags
         # yet: the same pattern and the same accepted residual as CloudFront.

@@ -404,6 +404,15 @@ Residual risks, accepted for now:
   authorised on the source ARN too: confirm with
   `aws iam simulate-principal-policy` at the first apply that neither role
   can use another project's database or snapshot as a source.
+- **CloudFront read** (`ReadDistribution`): each apply role may
+  `cloudfront:GetDistribution` any distribution in the account, with or
+  without tags. A deleted distribution has no tags, so a read allowed only by
+  tag answers 403 where Terraform expects 404, and Terraform then cannot drop
+  the distribution from its state: every later plan stops (the test destroy
+  of 2026-12-04 needed a `terraform state rm` by hand). The read returns
+  another project's distribution settings (origins, behaviours): no data, and
+  no secret as long as no distribution keeps one in an origin custom header
+  (none did on 2026-12-04). Updates and deletes stay tag-scoped (checked).
 - **CloudFront tag-on-create** (`TagOnCreateCloudFront`): a new distribution
   has no tags when it is created with tags, so each apply role may
   `cloudfront:TagResource` any distribution with neither a `Project` nor an
