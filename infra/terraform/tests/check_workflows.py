@@ -1585,6 +1585,24 @@ for name, policy in policies.items():
               f"{fname}.json: must not allow cloudfront:TagResource on another project's tagged distribution")
         for live in [a for a in LIVE_SAMPLES if ":distribution/" in a]:
             check(denies(policy, "cloudfront:TagResource", live), f"{fname}.json: must deny cloudfront:TagResource on {live}")
+        # A deleted distribution has no tags, so a read allowed only by tag
+        # answers 403, not 404; Terraform then cannot drop it from the state
+        # and every later plan stops (the test destroy of 2026-12-04). The
+        # one read Terraform makes is allowed without a tag. Decision
+        # (README): it returns any distribution's settings; no secret is
+        # kept there (no origin custom headers). Writes stay tag-scoped.
+        _gone = "arn:aws:cloudfront::<ACCOUNT_ID>:distribution/EGONE"
+        check(allows_untagged(policy, "cloudfront:GetDistribution", _gone, environment),
+              f"{fname}.json: must allow cloudfront:GetDistribution on a deleted (untagged) distribution")
+        # Exactly that read: every CloudFront action a statement with no
+        # condition grants on a distribution. One more (UntagResource,
+        # CreateInvalidation) would reach other projects' distributions.
+        _open = {a for st in policy["Statement"]
+                 if st.get("Effect") == "Allow" and "Condition" not in st
+                 and any(fnmatchcase(_gone, r) for r in as_list(st.get("Resource", [])))
+                 for a in as_list(st.get("Action", [])) if a.lower().startswith("cloudfront:")}
+        check(_open == {"cloudfront:GetDistribution", "cloudfront:List*"} | (UNTAGGABLE_ACTIONS - {"cloudwatch:PutMetricData"}),
+              f"{fname}.json: with no condition, a distribution may only be read (GetDistribution, List*), found {sorted(_open)}")
         # RequestCertificate with tags (default_tags) authorises
         # acm:AddTagsToCertificate on the new certificate, which has no tags
         # yet: the same pattern and the same accepted residual as CloudFront.

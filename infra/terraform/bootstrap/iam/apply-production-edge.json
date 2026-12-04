@@ -68,6 +68,12 @@
       "Resource": "*"
     },
     {
+      "Sid": "ReadDistribution",
+      "Effect": "Allow",
+      "Action": "cloudfront:GetDistribution",
+      "Resource": "arn:aws:cloudfront::<ACCOUNT_ID>:distribution/*"
+    },
+    {
       "Sid": "TagOnCreateCloudFront",
       "Effect": "Allow",
       "Action": "cloudfront:TagResource",
