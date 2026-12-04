@@ -36,7 +36,7 @@ waf_enabled = false
 # nothing is frozen in a rehearsal, so the freeze time is just before it.
 # The scripts come from the commit this branch was cut from (main does not
 # have them yet); the task refuses them unless they match this checkout.
-migration_window          = true
+migration_window          = false
 migration_source_snapshot = "chatbotlab-test-migration-source-20261201-2218"
 migration_freeze_time     = "2026-12-01T10:00:00Z"
 migration_code_ref        = "1a5b485ec6908fc5302a70de9cc233b94df337c7"
