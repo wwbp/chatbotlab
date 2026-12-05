@@ -412,6 +412,14 @@ Residual risks, accepted for now:
   authorised on the source ARN too: confirm with
   `aws iam simulate-principal-policy` at the first apply that neither role
   can use another project's database or snapshot as a source.
+- **AWS's own Elastic Beanstalk files** (`ElasticBeanstalkAwsAssets`): each
+  apply role may read (never write) objects in AWS's buckets
+  `elasticbeanstalk-platform-assets-<region>` and
+  `elasticbeanstalk-env-resources-<region>`. Elastic Beanstalk fetches its
+  sample application and platform files from there with the caller's
+  permissions when it creates an environment (the test build of 2026-12-05
+  stopped on this read). The files are AWS's and public to its customers; the
+  patterns cannot match the account's shared bucket (checked).
 - **CloudFront read** (`ReadDistribution`, in the abac policy file only because it has room): each apply role may
   `cloudfront:GetDistribution` any distribution in the account, with or
   without tags. A deleted distribution has no tags, so a read allowed only by

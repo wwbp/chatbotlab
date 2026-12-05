@@ -1875,6 +1875,23 @@ for name, policy in policies.items():
             for action in _env_actions:
                 check(not allows(policy, action, f"{EB_BUCKET}/{key}"),
                       f"{fname}.json: must not allow {action} on another application's '{key}', even through Elastic Beanstalk")
+        # Elastic Beanstalk reads AWS's own files with the caller's
+        # permissions when it creates an environment: the sample application
+        # and platform files in AWS's buckets
+        # elasticbeanstalk-platform-assets-<region> and
+        # elasticbeanstalk-env-resources-<region>. Without the read, the test
+        # build of 2026-12-05 stopped: "Access Denied: S3Bucket=
+        # elasticbeanstalk-platform-assets-us-east-1 ... EBSampleApp-Docker.zip".
+        # Read only: these are AWS's buckets, not the account's shared one.
+        for aws_bucket in ("elasticbeanstalk-platform-assets-us-east-1", "elasticbeanstalk-env-resources-us-east-1"):
+            _asset = f"arn:aws:s3:::{aws_bucket}/stalks/eb_docker_amazon_linux_2023_1.0.0/sampleapp/EBSampleApp-Docker.zip"
+            for action in ("s3:GetObject", "s3:GetObjectAcl", "s3:GetObjectVersion"):
+                check(allows(policy, action, _asset), f"{fname}.json: Elastic Beanstalk needs {action} on AWS's {aws_bucket}")
+            for action in ("s3:PutObject", "s3:DeleteObject", "s3:PutObjectAcl"):
+                check(not allows(policy, action, _asset), f"{fname}.json: must not allow {action} on AWS's {aws_bucket}")
+        # The read of AWS's buckets must not reach the account's shared bucket.
+        check(not allows(policy, "s3:GetObject", f"{EB_BUCKET}/twilio-texet/app-1.zip"),
+              f"{fname}.json: must not allow s3:GetObject on another application's bundle in the shared bucket")
         # Two keys per folder: a Deny narrowed to one part of it must fail.
         for env_id in (*LIVE_EB_ENVIRONMENT_IDS, *OTHER_EB_ENVIRONMENT_IDS):
             for key in ("_runtime/versions/manifest_1", "x"):
