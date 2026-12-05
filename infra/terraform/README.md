@@ -417,7 +417,7 @@ Residual risks, accepted for now:
   `elasticbeanstalk-platform-assets-<region>` and
   `elasticbeanstalk-env-resources-<region>`. Elastic Beanstalk fetches its
   sample application and platform files from there with the caller's
-  permissions when it creates an environment (the test build of 2026-12-05
+  permissions when it creates an environment (the test build of 2026-12-05 UTC
   stopped on this read). The files are AWS's and public to its customers; the
   patterns cannot match the account's shared bucket (checked).
 - **CloudFront read** (`ReadDistribution`, in the abac policy file only because it has room): each apply role may
