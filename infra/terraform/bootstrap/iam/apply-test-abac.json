@@ -2,6 +2,19 @@
   "Version": "2012-10-17",
   "Statement": [
     {
+      "Sid": "ElasticBeanstalkAwsAssets",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:GetObjectAcl",
+        "s3:GetObjectVersion"
+      ],
+      "Resource": [
+        "arn:aws:s3:::elasticbeanstalk-env-resources-*/*",
+        "arn:aws:s3:::elasticbeanstalk-platform-assets-*/*"
+      ]
+    },
+    {
       "Sid": "ReadDistribution",
       "Effect": "Allow",
       "Action": "cloudfront:GetDistribution",
