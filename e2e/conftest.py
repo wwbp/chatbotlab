@@ -188,11 +188,14 @@ def log_in(page, username, password):
 
 
 # The admin front page as {group: {model: "add change" | "change" | "view"}}.
+# textContent, not innerText: innerText returns the text as the stylesheet
+# shows it (group headings are uppercased by custom_admin.css), so the result
+# would depend on whether the CSS loaded.
 _INDEX_JS = """() => Object.fromEntries(
   [...document.querySelectorAll('#content-main .module')].map(module => [
-    module.querySelector('caption').innerText.trim(),
+    module.querySelector('caption').textContent.trim(),
     Object.fromEntries([...module.querySelectorAll('tr[class^="model-"]')].map(row => [
-      row.querySelector('th').innerText.trim(),
+      row.querySelector('th').textContent.trim(),
       [...row.querySelectorAll('td a')].map(a => a.className.replace('link', '')).join(' '),
     ])),
   ]))"""
