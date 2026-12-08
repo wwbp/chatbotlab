@@ -288,7 +288,7 @@ jobs:
           # Production only: it is production's old state, and the test role may
           # list only <prefix>/test/.
           if [[ "$ENVIRONMENT" == "production" ]]; then
-            legacy=$(aws s3api list-objects-v2 --bucket "$BUCKET" --prefix "${TF_PROJECT_PREFIX}/terraform.tfstate" --query 'KeyCount' --output text)
+            legacy=$(aws s3api list-objects-v2 --bucket "$BUCKET" --prefix "${TF_PROJECT_PREFIX}/terraform.tfstate" --query 'length(not_null(Contents, `[]`))' --output text)
             if [[ "$legacy" != "0" ]]; then
               echo "::error::Old state file found at s3://<state bucket>/<prefix>/terraform.tfstate. It describes a production stack. Move it to <prefix>/production/terraform.tfstate (aws s3 mv), then run this workflow again."
               exit 1
