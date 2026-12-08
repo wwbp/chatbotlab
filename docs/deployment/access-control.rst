@@ -38,6 +38,23 @@ participants' faces. A Config editor still sets a bot's default avatar, from
 the bot's own page. Nothing can be deleted except by a superuser. Keep the
 number of superusers small; the ``admin`` account created at deployment is one.
 
+Bots with conversations
+~~~~~~~~~~~~~~~~~~~~~~~
+
+A bot defines a study condition, and each conversation records its bot by
+name. So:
+
+- Only a superuser can delete a bot, and only if the bot has no
+  conversations.
+- Nobody can rename a bot that has conversations.
+
+The rule applies in the admin panel (the bot's **Delete** button and the
+**Delete selected bots** action), in the bots API (``DELETE`` answers 409, and
+so does a ``PUT`` that changes the name), and in code. A bot's page shows
+"This bot has N conversations, so it can't be deleted or renamed." when this
+applies. To change such a bot for a new study, use **Save as new** and give
+the copy a new name.
+
 The roles are created by a database migration, so they exist as soon as the
 site is deployed. Do not edit their permissions in the admin: change them with
 a new migration so every deployment stays the same.
@@ -141,10 +158,12 @@ Set these environment variables on each Elastic Beanstalk environment:
 .. note::
    Verify the sender address in Amazon SES before you send email.
 
-On a stack built with Terraform, do not set these variables by hand. Set the
-Terraform variables ``site_url``, ``email_backend`` and ``default_from_email``.
-Terraform then sets the three environment variables and lets the instance role
-send from that sender address only. Terraform does not verify the sender in
+On a stack built with Terraform, do not set these variables by hand. Terraform
+sets them: production sends through SES as ``ChatbotLab
+<no-reply@bot.wwbp.org>`` and its instance role may send from that address
+only; the test stack prints emails to its log and accepts no other backend.
+The Terraform variables ``site_url``, ``email_backend`` and
+``default_from_email`` change these defaults. Terraform does not verify the sender in
 Amazon SES. The steps are in ``infra/terraform/README.md``, section "Email".
 
 The links are not in the access log. Each link is in the nginx, load balancer

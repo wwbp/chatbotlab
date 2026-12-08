@@ -34,8 +34,9 @@ jobs:
     name: Backend test
     runs-on: ubuntu-latest
     services:
-      mariadb:
-        image: mariadb:11.4
+      # MySQL 8.4, the engine Terraform deploys (infra/terraform/rds.tf).
+      mysql:
+        image: mysql:8.4
         env:
           MYSQL_ROOT_PASSWORD: ci_root
           MYSQL_DATABASE: chatbot_db
@@ -44,7 +45,7 @@ jobs:
         ports:
           - 3306:3306
         options: >-
-          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-cmd="mysqladmin ping -h 127.0.0.1 --silent"
           --health-interval=10s
           --health-timeout=5s
           --health-retries=5
@@ -80,7 +81,7 @@ jobs:
 
       - name: Run tests
         env:
-          DJANGO_SETTINGS_MODULE: generic_chatbot.settings
+          DJANGO_SETTINGS_MODULE: chatbotlab.settings
           DEBUG: "True"
           SECRET_KEY: "ci-secret-key-for-testing-only-not-for-production-use"
           DATABASE_NAME: chatbot_db
@@ -104,6 +105,8 @@ jobs:
           - {source: "mariadb:10.11", target: "mariadb:10.11"}
           - {source: "mariadb:11.4", target: "mariadb:11.4"}
           - {source: "mysql:8.0", target: "mysql:8.0"}
+          # The real migration: live production (8.0) into Terraform's RDS (8.4).
+          - {source: "mysql:8.0", target: "mysql:8.4"}
           # An older target: preflight must refuse unless told otherwise.
           - {source: "mariadb:11.4", target: "mariadb:10.11"}
           # Different flavours: only the "refuses" tests run.
@@ -143,7 +146,7 @@ jobs:
 
       - name: Run data-migration tests
         env:
-          DJANGO_SETTINGS_MODULE: generic_chatbot.settings
+          DJANGO_SETTINGS_MODULE: chatbotlab.settings
           DEBUG: "True"
           SECRET_KEY: "ci-secret-key-for-testing-only-not-for-production-use"
           REDIS_URL: redis://127.0.0.1:6379
@@ -152,7 +155,72 @@ jobs:
           MIGTEST_TARGET_HOST: 127.0.0.1
           MIGTEST_TARGET_PORT: "3307"
           MIGTEST_ROOT_PASSWORD: ci_root
+          # Let test_verify_cold_start restart a server, as a snapshot restore does.
+          MIGTEST_SOURCE_RESTART: docker restart ${{ job.services.source.id }}
+          MIGTEST_TARGET_RESTART: docker restart ${{ job.services.target.id }}
         run: cd api && pipenv run pytest chatbot/tests/data_migration -v -rs
+
+  # The user journeys (e2e/README.md) against the local stack in
+  # e2e/compose.yml: MOCK_LLM, so no LLM calls; emails go to the backend log.
+  # Not a required check. Pull requests only: staging.yml and production.yml
+  # call this workflow on push and their deploys need every job here.
+  e2e-journeys:
+    name: E2E journeys
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      E2E_MAIL_LOG_CMD: docker logs chatbotlab-e2e-backend-1
+      # seed.py creates these; a journey without its account would skip.
+      E2E_SUPERUSER: e2e-admin
+      E2E_CONFIG_EDITOR: e2e-config
+      E2E_DATA_VIEWER: e2e-viewer
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "18"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      # Throwaway accounts on a throwaway database; masked all the same.
+      - name: Passwords for this run
+        run: |
+          for role in SUPERUSER CONFIG_EDITOR DATA_VIEWER; do
+            password="$(openssl rand -hex 16)"
+            echo "::add-mask::$password"
+            echo "E2E_${role}_PASSWORD=$password" >> "$GITHUB_ENV"
+          done
+
+      - name: Start the backend stack
+        run: docker compose -f e2e/compose.yml up -d --build --wait
+
+      - name: Start the web app
+        run: |
+          cd web && npm ci
+          VITE_PROXY_TARGET=http://127.0.0.1:8000 nohup npx vite --port 3000 --strictPort > ../vite.log 2>&1 &
+          timeout 60 sh -c 'until curl -fs http://localhost:3000/ > /dev/null; do sleep 1; done'
+
+      - name: Install Playwright
+        run: |
+          pip install -r e2e/requirements.txt
+          playwright install --with-deps chromium
+
+      # --e2e-expect=local: every account and the email log exist here, so
+      # any skip fails the run.
+      - name: Run the journeys
+        run: cd e2e && pytest --e2e-expect=local
+
+      - name: Server logs
+        if: failure()
+        run: |
+          cat vite.log
+          docker compose -f e2e/compose.yml logs --tail 200 backend
 
   frontend-lint:
     name: Frontend lint
@@ -212,8 +280,71 @@ jobs:
           terraform init -backend=false -input=false
           terraform validate
           terraform test
+          terraform -chdir=bootstrap init -backend=false -input=false
+          terraform -chdir=bootstrap validate
+          terraform -chdir=bootstrap test
 
       # Text checks on the infrastructure workflows, so an edit cannot bring
       # back a hazard such as destroy-on-failure.
       - name: Workflow guard checks
         run: python3 infra/terraform/tests/check_workflows.py
+
+  # IAM Access Analyzer on every bootstrap/iam/ policy, rendered as bootstrap
+  # renders it (infra/terraform/bootstrap/validate.sh): CreatePolicy accepts a
+  # policy whose Deny never applies or that names no real action, so the
+  # offline checks above cannot be the only gate. The one job a pull request
+  # may give AWS credentials: the role <prefix>-iam-policy-check (bootstrap)
+  # may only call access-analyzer:ValidatePolicy, which reads nothing in the
+  # account. Not a required check. It skips, with a warning, where there is no
+  # OIDC token or no secrets: a fork's pull request, or ci.yml called by
+  # staging.yml / production.yml (which pass no secrets). Until bootstrap has
+  # created the role, it fails at "Configure AWS credentials".
+  iam-policy-check:
+    name: IAM policy check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Choose the role
+        id: role
+        env:
+          TF_AWS_ACCOUNT_ID: ${{ secrets.TF_AWS_ACCOUNT_ID }}
+          TF_PROJECT_PREFIX: ${{ secrets.TF_PROJECT_PREFIX }}
+        run: |
+          if [[ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" || ! "$TF_AWS_ACCOUNT_ID" =~ ^[0-9]{12}$ || -z "$TF_PROJECT_PREFIX" ]]; then
+            msg="No OIDC token or no TF_AWS_ACCOUNT_ID / TF_PROJECT_PREFIX secret here (a fork's pull request, or a call without secrets): the bootstrap policies were NOT validated. Run infra/terraform/bootstrap/validate.sh before applying bootstrap."
+            echo "::warning title=IAM policy check skipped::$msg"
+            printf '### IAM policy check skipped\n\n%s\n' "$msg" >> "$GITHUB_STEP_SUMMARY"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          {
+            echo "account=$TF_AWS_ACCOUNT_ID"
+            echo "role=arn:aws:iam::${TF_AWS_ACCOUNT_ID}:role/${TF_PROJECT_PREFIX}-iam-policy-check"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        if: steps.role.outputs.skip != 'true'
+
+      - name: Configure AWS credentials
+        if: steps.role.outputs.skip != 'true'
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ steps.role.outputs.role }}
+          role-duration-seconds: 900
+          aws-region: us-east-1
+          allowed-account-ids: ${{ steps.role.outputs.account }}
+
+      # The domains are bootstrap.tfvars' values; the zone ID only has to be
+      # one's shape (validate-policy reads nothing in the account).
+      - name: Validate the bootstrap policies with IAM Access Analyzer
+        if: steps.role.outputs.skip != 'true'
+        env:
+          ACCOUNT_ID: ${{ steps.role.outputs.account }}
+          PROJECT_NAME: ${{ secrets.TF_PROJECT_PREFIX }}
+          SES_FROM_DOMAIN: bot.wwbp.org
+          SITE_DOMAIN: bot.wwbp.org
+          ZONE_NAME: wwbp.org
+          ZONE_ID: Z00000000000000000000
+        run: bash infra/terraform/bootstrap/validate.sh

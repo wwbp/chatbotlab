@@ -4,8 +4,8 @@
 # I follow a strict least-privilege chain: each layer only accepts traffic
 # from the layer directly in front of it.
 #
-#   Internet (0.0.0.0/0)
-#       │  port 80, 443
+#   Internet → CloudFront
+#       │  CloudFront only, port 443
 #       ▼
 #   load_balancer (ALB)
 #       │  port 80
@@ -37,13 +37,13 @@ resource "aws_security_group" "load_balancer" {
   vpc_id      = aws_vpc.main.id
 
   # Only CloudFront, so nobody can skip it and forge the client IP the access
-  # log records (api/chatbot/access_log.py). Port 80 only: CloudFront reaches
-  # this origin http-only (cloudfront.tf) and the ALB has no HTTPS listener.
+  # log records (api/chatbot/access_log.py). Port 443 only: CloudFront reaches
+  # this origin https-only (cloudfront.tf) and the ALB has no HTTP listener.
   # The prefix list counts as 55 of a security group's 60 rules, so one rule.
   ingress {
-    description     = "HTTP from CloudFront only"
-    from_port       = 80
-    to_port         = 80
+    description     = "HTTPS from CloudFront only"
+    from_port       = 443
+    to_port         = 443
     protocol        = "tcp"
     prefix_list_ids = [data.aws_ec2_managed_prefix_list.cloudfront.id]
   }
@@ -96,20 +96,32 @@ resource "aws_security_group" "app_instances" {
 
 # -----------------------------------------------------------------------------
 # Database security group
-# Only the application instances can connect to RDS on the MariaDB port.
+# Only the application instances can connect to RDS on the MySQL port.
 # -----------------------------------------------------------------------------
 
 resource "aws_security_group" "database" {
   name        = "${local.name_prefix}-database"
-  description = "I allow MariaDB connections only from the application instances. Nothing else - not the load balancer, not the internet - can reach the database."
+  description = "I allow MySQL connections only from the application instances. Nothing else - not the load balancer, not the internet - can reach the database."
   vpc_id      = aws_vpc.main.id
 
   ingress {
-    description     = "MariaDB port from application instances only"
+    description     = "MySQL port from application instances only"
     from_port       = 3306
     to_port         = 3306
     protocol        = "tcp"
     security_groups = [aws_security_group.app_instances.id]
+  }
+
+  # The cutover copy's task (migration.tf), only in the migration window.
+  dynamic "ingress" {
+    for_each = var.migration_window ? [1] : []
+    content {
+      description     = "MySQL port from the migration runner, in the migration window only"
+      from_port       = 3306
+      to_port         = 3306
+      protocol        = "tcp"
+      security_groups = [aws_security_group.migration_runner[0].id]
+    }
   }
 
   egress {

@@ -6,8 +6,9 @@
 #   1. EB instance role + instance profile
 #      This is the identity that the Elastic Beanstalk EC2 instances assume.
 #      It lets the application read/write the data S3 bucket, call AWS Bedrock
-#      for AI models, and read SSM parameters — all without hardcoding any
-#      AWS credentials in the application code or environment variables.
+#      for AI models, and read its own secrets from Secrets Manager — all
+#      without hardcoding any AWS credentials in the application code or
+#      environment variables.
 #
 #   2. EB service role
 #      This is the identity that the Elastic Beanstalk service itself uses
@@ -28,8 +29,9 @@
 # =============================================================================
 
 resource "aws_iam_role" "eb_instance_role" {
-  name        = "${local.name_prefix}-eb-instance-role"
-  description = "I allow EC2 instances managed by Elastic Beanstalk to access the data S3 bucket, call Bedrock AI models, and read SSM parameters."
+  name                 = "${local.name_prefix}-eb-instance-role"
+  permissions_boundary = local.permissions_boundary_arn
+  description          = "I allow EC2 instances managed by Elastic Beanstalk to access the data S3 bucket, call Bedrock AI models, and read their own secrets."
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -57,46 +59,83 @@ resource "aws_iam_role_policy" "eb_instance_application_access" {
     Version = "2012-10-17"
     Statement = [
       {
-        # The application reads and writes avatar images, user uploads, and
-        # voice audio recordings to this bucket. ListBucket is needed to
-        # check whether a file exists before uploading.
-        Sid    = "ReadWriteApplicationDataBucket"
+        # Only the three prefixes the application writes: bot and participant
+        # avatars (avatar/, s3_helper.py), participants' raw photos (uploads/,
+        # also presigned for the browser's PUT in upload.py), and voice audio
+        # (utterance_audio/, Utterance.audio_file through S3Storage).
+        Sid    = "ReadWriteApplicationDataObjects"
         Effect = "Allow"
         Action = [
           "s3:GetObject",
           "s3:PutObject",
           "s3:DeleteObject",
-          "s3:ListBucket",
         ]
         Resource = [
-          aws_s3_bucket.application_data.arn,
-          "${aws_s3_bucket.application_data.arn}/*",
+          for prefix in ["avatar", "uploads", "utterance_audio"] :
+          "${aws_s3_bucket.application_data.arn}/${prefix}/*"
         ]
       },
       {
-        # The application can call AWS Bedrock to run Llama and Claude models
-        # hosted by AWS. The instance role handles authentication so no API
-        # keys are needed for Bedrock — only for OpenAI and Anthropic.
+        # get_random_image lists avatar/. S3Storage checks a name is free
+        # with HeadObject, which returns 404 for a missing key only to a
+        # caller that may list the bucket (403 otherwise, and the save fails).
+        Sid      = "ListApplicationDataBucket"
+        Effect   = "Allow"
+        Action   = ["s3:ListBucket"]
+        Resource = aws_s3_bucket.application_data.arn
+      },
+      {
+        # The application calls Bedrock's Converse and ConverseStream
+        # (bedrock_engine.py, check_models, validate_bedrock_models) with
+        # the instance role's credentials: no static keys. Every model it
+        # offers or still serves is Anthropic, mostly through us.* cross-region
+        # inference profiles. A profile call is authorised on the profile ARN
+        # (in this region) and on the foundation model in whichever us-*
+        # region it routes to, hence the region wildcard on foundation-model.
+        # Converse/ConverseStream are authorised by InvokeModel/
+        # InvokeModelWithResponseStream; the Converse* entries are kept in
+        # case AWS adds them as separate actions. Never drop InvokeModel*.
+        # Model access is an account setting, so no aws-marketplace actions:
+        # a model never used in this account is enabled by an admin invoking
+        # it once (first-call marketplace subscription), not by this role.
+        # A model from another provider needs its family added here.
         Sid    = "InvokeBedrockModels"
         Effect = "Allow"
         Action = [
           "bedrock:InvokeModel",
           "bedrock:InvokeModelWithResponseStream",
+          "bedrock:Converse",
+          "bedrock:ConverseStream",
         ]
-        Resource = "*"
+        Resource = [
+          "arn:aws:bedrock:*::foundation-model/anthropic.*",
+          "arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:inference-profile/us.anthropic.*",
+        ]
       },
+    ]
+  })
+}
+
+# Reading this environment's secrets at start (api/chatbotlab/aws_secrets.py):
+# the application secret and any other under <project>-<environment>/
+# (secrets.tf), and the master user secret RDS keeps for this database. Never
+# another environment's, and never a write. A separate policy so the
+# database's ARN, known only after it exists, does not hold up the others.
+resource "aws_iam_role_policy" "eb_instance_read_secrets" {
+  name = "${local.name_prefix}-read-secrets"
+  role = aws_iam_role.eb_instance_role.name
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
       {
-        # I allow the application to read SSM parameters under its namespace.
-        # This is a hook for future secrets management — right now secrets come
-        # in as environment variables, but SSM is ready if needed.
-        Sid    = "ReadApplicationSecrets"
+        Sid    = "ReadOwnSecrets"
         Effect = "Allow"
-        Action = [
-          "ssm:GetParameter",
-          "ssm:GetParameters",
-          "ssm:GetParametersByPath",
+        Action = ["secretsmanager:GetSecretValue"]
+        Resource = [
+          "arn:aws:secretsmanager:${var.aws_region}:${data.aws_caller_identity.current.account_id}:secret:${local.name_prefix}/*",
+          aws_db_instance.main.master_user_secret[0].secret_arn,
         ]
-        Resource = "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter/${local.name_prefix}/*"
       },
     ]
   })
@@ -104,7 +143,8 @@ resource "aws_iam_role_policy" "eb_instance_application_access" {
 
 # Sending staff invites and password resets through Amazon SES.
 #
-# Created only when the SES backend is selected and a sender is configured. The application
+# Created only when the SES backend is selected and a sender is configured:
+# by default on production, as no-reply@bot.wwbp.org (locals.tf). The application
 # (api/chatbot/email_backend.py) calls the SES v2 SendEmail API with a raw
 # MIME message and passes the sender explicitly, so the one statement here
 # allows sending from exactly that address and from no other. SendRawEmail is
@@ -114,7 +154,7 @@ resource "aws_iam_role_policy" "eb_instance_application_access" {
 # the account to leave the SES sandbox: both need a person (a DNS record or a
 # confirmation email, and a support request). See README, "Email".
 resource "aws_iam_role_policy" "eb_instance_send_email" {
-  count = local.ses_from_address != "" && var.email_backend == "chatbot.email_backend.SESBackend" ? 1 : 0
+  count = local.ses_from_address != "" && local.email_backend == "chatbot.email_backend.SESBackend" ? 1 : 0
 
   name = "${local.name_prefix}-send-email"
   role = aws_iam_role.eb_instance_role.name
@@ -153,8 +193,9 @@ resource "aws_iam_instance_profile" "eb_instance_profile" {
 # =============================================================================
 
 resource "aws_iam_role" "eb_service_role" {
-  name        = "${local.name_prefix}-eb-service-role"
-  description = "I allow the Elastic Beanstalk service to monitor instance health and apply platform updates on my behalf."
+  name                 = "${local.name_prefix}-eb-service-role"
+  permissions_boundary = local.permissions_boundary_arn
+  description          = "I allow the Elastic Beanstalk service to monitor instance health and apply platform updates on my behalf."
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -207,10 +248,15 @@ locals {
   github_oidc_provider_arn = var.create_github_oidc_provider ? aws_iam_openid_connect_provider.github_actions[0].arn : "arn:aws:iam::${data.aws_caller_identity.current.account_id}:oidc-provider/token.actions.githubusercontent.com"
 }
 
+locals {
+  deploy_subject_context = var.environment == "production" ? "ref:refs/heads/main" : "environment:test"
+}
+
 # The IAM role that GitHub Actions workflows assume during deployments
 resource "aws_iam_role" "github_actions_deployment" {
-  name        = "${local.name_prefix}-github-actions"
-  description = "I allow GitHub Actions workflows in ${var.github_org}/${var.github_repo} to deploy the frontend to S3, invalidate CloudFront, and deploy the backend to Elastic Beanstalk."
+  name                 = "${local.name_prefix}-github-actions"
+  permissions_boundary = local.permissions_boundary_arn
+  description          = "I allow GitHub Actions workflows in ${var.github_org}/${var.github_repo} to deploy the frontend to S3, invalidate CloudFront, and deploy the backend to Elastic Beanstalk."
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -223,32 +269,24 @@ resource "aws_iam_role" "github_actions_deployment" {
       Condition = {
         StringEquals = {
           "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
-        }
-        StringLike = {
-          # Both subject formats are listed because GitHub issues two.
+          # Exactly one caller, never a wildcard: a workflow added by a pull
+          # request could otherwise ask for a token and deploy with this role.
+          #   production: pushes and manual runs on main (production.yml)
+          #   test:       jobs in the `test` GitHub Environment (approved)
           #
-          # The classic claim is "repo:<org>/<repo>:ref:refs/heads/<branch>".
-          # GitHub now also issues subjects carrying immutable numeric IDs:
-          # "repo:<org>@<org_id>/<repo>@<repo_id>:ref:refs/heads/<branch>",
-          # so that a trust policy cannot be satisfied by re-creating a
-          # deleted org or repo under the same name.
-          #
-          # A pattern written only against the classic format stops matching
-          # the moment the immutable claim is issued, and every deploy fails
-          # with "Not authorized to perform sts:AssumeRoleWithWebIdentity" —
-          # which reads like a permissions problem rather than a claim-format
-          # one. That outage happened here; keep both patterns.
-          #
-          # Set github_org_id / github_repo_id to enable the immutable pattern.
-          # Find them with:
-          #   gh api orgs/<org> --jq .id
-          #   gh api repos/<org>/<repo> --jq .id
-          #
-          # Tighten either pattern to a single branch (for example
-          # ":ref:refs/heads/main") if only main should reach production.
+          # Both subject formats are listed because GitHub issues two: the
+          # classic "repo:<org>/<repo>:<context>" and, with immutable numeric
+          # IDs, "repo:<org>@<org_id>/<repo>@<repo_id>:<context>" (so a trust
+          # policy cannot be satisfied by re-creating a deleted org or repo
+          # under the same name). A policy written only against the classic
+          # format stops matching once the immutable claim is issued, and
+          # every deploy fails with "Not authorized to perform
+          # sts:AssumeRoleWithWebIdentity". That outage happened here; keep
+          # both. Find the IDs with gh api orgs/<org> --jq .id and
+          # gh api repos/<org>/<repo> --jq .id.
           "token.actions.githubusercontent.com:sub" = compact([
-            "repo:${var.github_org}/${var.github_repo}:*",
-            var.github_org_id != "" && var.github_repo_id != "" ? "repo:${var.github_org}@${var.github_org_id}/${var.github_repo}@${var.github_repo_id}:*" : "",
+            "repo:${var.github_org}/${var.github_repo}:${local.deploy_subject_context}",
+            var.github_org_id != "" && var.github_repo_id != "" ? "repo:${var.github_org}@${var.github_org_id}/${var.github_repo}@${var.github_repo_id}:${local.deploy_subject_context}" : "",
           ])
         }
       }

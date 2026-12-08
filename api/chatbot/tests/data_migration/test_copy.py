@@ -126,6 +126,25 @@ def test_every_step_succeeds_and_the_copy_verifies(copy):
     ]
 
 
+def test_columns_keep_a_collation_other_than_their_tables(copy):
+    # Live production's shape: 7 utf8mb4_unicode_ci columns on tables whose
+    # default is utf8mb4_0900_ai_ci. Each must keep its own collation.
+    def collations(server, db):
+        return admin(
+            server,
+            "SELECT t.TABLE_COLLATION, c.COLLATION_NAME FROM information_schema.TABLES t"
+            " JOIN information_schema.COLUMNS c USING (TABLE_SCHEMA, TABLE_NAME)"
+            f" WHERE t.TABLE_SCHEMA = '{db}' AND t.TABLE_NAME = 'mig_mixed_collation'"
+            " AND c.COLUMN_NAME = 'name'",
+            db,
+        )
+
+    source = collations(SRC, SRC_DB)
+    assert source
+    assert source[0][1] == "utf8mb4_unicode_ci"
+    assert collations(DST, DST_DB) == source
+
+
 def test_dump_file_checksum_is_recorded_and_true(copy):
     run_dir, _ = copy
     digest = hashlib.sha256((run_dir / "dump.sql").read_bytes()).hexdigest()
@@ -368,6 +387,93 @@ def test_float_the_dump_would_round_is_refused(same_flavour, tmp_path):
         admin(SRC, "DROP TABLE mig_flt", SRC_DB)
     assert result.returncode == 2, result.stdout + result.stderr
     assert "mig_flt.x" in result.stderr
+    assert not (tmp_path / "dump.sql").exists()
+
+
+# Doubles the server's JSON parser reads back one bit off (2026-12-01 rehearsal:
+# one moderation score in 226,722 rows). SQL number literals are read exactly.
+LOSSY = ("1.3436424411240121e-9", "4.327670679050534e-10")
+
+
+def test_a_double_inside_json_is_copied_exactly(same_flavour, tmp_path):
+    if same_flavour != "mysql":
+        pytest.skip("MariaDB stores JSON as text, which is copied byte for byte")
+    a, b = LOSSY
+    admin(
+        SRC,
+        "CREATE TABLE mig_json (id INT PRIMARY KEY, j JSON);"
+        "INSERT INTO mig_json VALUES "
+        f"""(1, JSON_OBJECT('k', {a}, 'é "q" key', JSON_ARRAY('x', {b}, CAST('true' AS JSON), NULL))),"""
+        f"(2, CAST({b} AS JSON)), (3, '{{\"k\": 0.5}}'), (4, NULL),"
+        # Reads back as a string, not a number: copied as text, as before.
+        "(5, JSON_OBJECT('t', TIMESTAMP'2020-01-02 03:04:05'))",
+        SRC_DB,
+    )
+    reset_target()
+    try:
+        results = [tool("--run-dir", str(tmp_path), *step) for step in STEPS]
+    finally:
+        admin(SRC, "DROP TABLE mig_json", SRC_DB)
+    for result in results:
+        assert result.returncode == 0, result.stdout + result.stderr
+    assert read_report(tmp_path)["ok"] is True
+    exact = admin(
+        DST,
+        f"""SELECT CAST(j->'$.k' AS DOUBLE) = {a}, CAST(j->'$."é \\\\"q\\\\" key"[1]' AS DOUBLE) = {b},"""
+        """ JSON_TYPE(j->'$."é \\\\"q\\\\" key"[2]') FROM mig_json WHERE id = 1;"""
+        f"SELECT CAST(j AS DOUBLE) = {b} FROM mig_json WHERE id = 2",
+        DST_DB,
+    )
+    assert exact == [["1", "1", "BOOLEAN"], ["1"]]
+    # A target with autocommit off must keep the repairs too.
+    assert (tmp_path / "dump.sql").read_bytes().endswith(b"COMMIT;\n")
+
+
+@pytest.mark.parametrize(
+    ("ddl", "why"),
+    [
+        ("CREATE TABLE mig_json (id INT, j JSON)", "primary key"),
+        (
+            (
+                "CREATE TABLE mig_json (id INT PRIMARY KEY, j JSON);"
+                "CREATE TRIGGER mig_json_bu BEFORE UPDATE ON mig_json "
+                "FOR EACH ROW SET NEW.id = NEW.id"
+            ),
+            "trigger",
+        ),
+        # A text key cannot be matched safely ('1,2' + '3' against '1' + '2,3').
+        (
+            "CREATE TABLE mig_json (id VARCHAR(9) PRIMARY KEY, j JSON)",
+            "integer primary key",
+        ),
+        # The repair is an UPDATE: it would move this column to the restore time.
+        (
+            (
+                "CREATE TABLE mig_json (id INT PRIMARY KEY, j JSON, ts TIMESTAMP "
+                "DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP)"
+            ),
+            "ON UPDATE",
+        ),
+    ],
+)
+def test_json_that_cannot_be_copied_exactly_is_refused(
+    ddl, why, same_flavour, tmp_path
+):
+    if same_flavour != "mysql":
+        pytest.skip("MariaDB stores JSON as text, which is copied byte for byte")
+    admin(
+        SRC,
+        f"{ddl}; INSERT INTO mig_json (id, j) VALUES (1, JSON_OBJECT('k', {LOSSY[0]}))",
+        SRC_DB,
+    )
+    snapshot(tmp_path)
+    try:
+        result = tool("--run-dir", str(tmp_path), "dump")
+    finally:
+        admin(SRC, "DROP TABLE mig_json", SRC_DB)
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "mig_json.j" in result.stderr
+    assert why in result.stderr
     assert not (tmp_path / "dump.sql").exists()
 
 

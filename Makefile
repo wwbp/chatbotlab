@@ -41,14 +41,14 @@ test: test-api test-web
 
 test-api:
 	$(call require_up)
-	$(BACKEND) bash -c "DJANGO_SETTINGS_MODULE=generic_chatbot.settings pytest"
+	$(BACKEND) bash -c "DJANGO_SETTINGS_MODULE=chatbotlab.settings pytest"
 
 test-web:
 	cd web && npm test -- --run
 
 coverage:
 	$(call require_up)
-	$(BACKEND) bash -c "DJANGO_SETTINGS_MODULE=generic_chatbot.settings pytest --cov=chatbot --cov-report=term-missing --cov-report=html:htmlcov"
+	$(BACKEND) bash -c "DJANGO_SETTINGS_MODULE=chatbotlab.settings pytest --cov=chatbot --cov-report=term-missing --cov-report=html:htmlcov"
 
 # ── Quality ────────────────────────────────────────────────────────────────────
 

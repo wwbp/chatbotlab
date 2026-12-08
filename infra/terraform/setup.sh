@@ -6,8 +6,8 @@
 #   1. Checks that the tools I need (terraform, aws CLI) are installed
 #   2. Checks that AWS credentials are configured
 #   3. Checks that terraform.tfvars exists (copy from terraform.tfvars.example)
-#   4. Runs the bootstrap step to create the S3 state bucket (skips if
-#      already done)
+#   4. Checks that bootstrap/ has been applied (backend.hcl exists); a person
+#      applies it by hand, see README.md
 #   5. Runs `terraform init` pointing at the backend created in step 4
 #   6. Runs `terraform apply` to provision all infrastructure
 #   7. Prints the GitHub Actions secrets you need to configure
@@ -18,9 +18,10 @@
 #   # Edit terraform.tfvars with your actual values
 #   bash setup.sh
 #
-# To deploy a second environment (e.g. production), set environment="production"
-# in terraform.tfvars and run again. Each environment has its own state file
-# (<project_name>/<environment>/terraform.tfstate) in the same bucket.
+# environment in terraform.tfvars is "test" or "production". Each environment
+# has its own state file (<project_name>/<environment>/terraform.tfstate) in
+# the state bucket of the account you are signed in to. The test stack belongs
+# in the lab's separate TEST account.
 # -----------------------------------------------------------------------------
 
 set -euo pipefail
@@ -102,16 +103,15 @@ PROJECT_NAME=$(grep -E '^\s*project_name\s*=' "$TFVARS" | head -1 | cut -d'"' -f
 ENVIRONMENT=$(grep -E '^\s*environment\s*=' "$TFVARS" | head -1 | cut -d'"' -f2)
 [[ -n "$PROJECT_NAME" ]] \
   || die "project_name is not set in $TFVARS — add it before running setup."
-[[ "$ENVIRONMENT" == "staging" || "$ENVIRONMENT" == "production" ]] \
-  || die "environment in $TFVARS must be \"staging\" or \"production\"."
+[[ "$ENVIRONMENT" == "test" || "$ENVIRONMENT" == "production" ]] \
+  || die "environment in $TFVARS must be \"test\" or \"production\"."
 
 if [[ -f "$BACKEND_HCL" ]]; then
   info "backend.hcl already exists — skipping bootstrap (state backend is already provisioned)"
 else
-  info "Running bootstrap to create the S3 state bucket..."
-  terraform init -reconfigure -input=false
-  terraform apply -auto-approve -input=false -var="project_name=$PROJECT_NAME"
-  info "Bootstrap complete. backend.hcl written to $BACKEND_HCL"
+  # bootstrap/ also creates the CI apply roles: a person plans, reads and
+  # applies it, never an -auto-approve here.
+  die "backend.hcl not found. Apply bootstrap/ first (README.md, \"One-time setup (the owner)\"); it writes backend.hcl."
 fi
 
 # -----------------------------------------------------------------------------
@@ -167,28 +167,33 @@ GITHUB_ORG=$(grep 'github_org' "$TFVARS" | head -1 | sed 's/.*=[ ]*"\(.*\)".*/\1
 GITHUB_REPO=$(grep 'github_repo' "$TFVARS" | head -1 | sed 's/.*=[ ]*"\(.*\)".*/\1/')
 echo -e "${BOLD}Go to: https://github.com/${GITHUB_ORG:-<your-org>}/${GITHUB_REPO:-<your-repo>}/settings/secrets/actions${RESET}"
 echo ""
-echo "Copy these values into your repository secrets:"
+echo "Copy these values into your repository secrets (production only — the test"
+echo "stack has no app deploy workflow, and staging.yml's plain AWS_* names belong"
+echo "to the hand-built dev site):"
 echo ""
 
-# Use terraform output to get each value
-for secret in \
-  github_secret_AWS_ACCOUNT_ID \
-  github_secret_AWS_ROLE_NAME \
-  github_secret_AWS_S3_BUCKET_NAME_FRONTEND \
-  github_secret_AWS_S3_PROD_BUCKET_NAME_FRONTEND \
-  github_secret_AWS_CLOUDFRONT_DISTRIBUTION_ID \
-  github_secret_AWS_PROD_CLOUDFRONT_DISTRIBUTION_ID \
-  github_secret_AWS_BACKEND_APPLICATION_NAME \
-  github_secret_AWS_BACKEND_ENVIRONMENT_NAME \
-  github_secret_AWS_PROD_BACKEND_ENVIRONMENT_NAME; do
-
-  VALUE=$(terraform output -raw "$secret" 2>/dev/null || echo "(run terraform output $secret)")
-  SECRET_NAME="${secret#github_secret_}"
-  printf "  ${BOLD}%-50s${RESET} %s\n" "$SECRET_NAME" "$VALUE"
-done
+# The same (secret, output) pairs the Deploy Infrastructure workflow writes;
+# check_workflows.py keeps the two lists equal.
+show() {
+  VALUE=$(terraform output -raw "github_secret_$2" 2>/dev/null || echo "(run terraform output github_secret_$2)")
+  printf "  ${BOLD}%-50s${RESET} %s\n" "$1" "$VALUE"
+}
+case "$ENVIRONMENT" in
+  test)
+    echo "  (none: deploy the app to the test stack by hand, see README.md \"Manual deployment\")"
+    ;;
+  production)
+    show AWS_PROD_ACCOUNT_ID                 AWS_ACCOUNT_ID
+    show AWS_PROD_ROLE_NAME                  AWS_ROLE_NAME
+    show AWS_S3_PROD_BUCKET_NAME_FRONTEND    AWS_S3_BUCKET_NAME_FRONTEND
+    show AWS_PROD_CLOUDFRONT_DISTRIBUTION_ID AWS_CLOUDFRONT_DISTRIBUTION_ID
+    show AWS_PROD_BACKEND_APPLICATION_NAME   AWS_BACKEND_APPLICATION_NAME
+    show AWS_PROD_BACKEND_ENVIRONMENT_NAME   AWS_BACKEND_ENVIRONMENT_NAME
+    ;;
+esac
 
 echo ""
 info "Frontend URL: $(terraform output -raw frontend_url)"
-info "Backend URL:  $(terraform output -raw backend_api_url)"
+info "Backend URL:  $(terraform output -raw backend_api_url) (CloudFront only)"
 echo ""
-info "Next step: push to your staging branch to trigger the first deployment."
+info "Next step: deploy the app — push to main (production), or by hand (test)."

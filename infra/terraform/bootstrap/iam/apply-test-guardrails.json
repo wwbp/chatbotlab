@@ -1,0 +1,225 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DenyBoundaryTampering",
+      "Effect": "Deny",
+      "Action": [
+        "iam:CreatePolicyVersion",
+        "iam:DeletePolicy",
+        "iam:DeletePolicyVersion",
+        "iam:DeleteRolePermissionsBoundary",
+        "iam:SetDefaultPolicyVersion",
+        "iam:TagPolicy",
+        "iam:UntagPolicy"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenyAnyOtherBoundary",
+      "Effect": "Deny",
+      "Action": "iam:PutRolePermissionsBoundary",
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {
+          "iam:PermissionsBoundary": "arn:aws:iam::<ACCOUNT_ID>:policy/<PREFIX>-terraform-boundary-test"
+        }
+      }
+    },
+    {
+      "Sid": "DenyTerraformRoles",
+      "Effect": "Deny",
+      "Action": "*",
+      "Resource": "arn:aws:iam::<ACCOUNT_ID>:role/<PREFIX>-terraform-*"
+    },
+    {
+      "Sid": "DenyHandBuiltLiveDeployment",
+      "Effect": "Deny",
+      "Action": "*",
+      "Resource": [
+        "arn:aws:elasticbeanstalk:*:*:*/humanlikebot*",
+        "arn:aws:rds:*:*:*:awseb-e-*",
+        "arn:aws:cloudfront::*:distribution/E2Q6P4TGU4GOC",
+        "arn:aws:cloudfront::*:distribution/E2XKRGQ6R0OG6W",
+        "arn:aws:s3:::elasticbeanstalk-*/humanlikebot/*",
+        "arn:aws:s3:::*bot*.wwbp.org*"
+      ]
+    },
+    {
+      "Sid": "DenyHandBuiltLiveEnvironmentResources",
+      "Effect": "Deny",
+      "Action": "*",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/elasticbeanstalk:environment-name": [
+            "humanlike-bot-development-env",
+            "humanlikebot-env"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "DenyOtherEnvironmentFolders",
+      "Effect": "Deny",
+      "Action": "*",
+      "Resource": [
+        "arn:aws:s3:::elasticbeanstalk-*/resources/environments/e-hi2xupzzmm/*",
+        "arn:aws:s3:::elasticbeanstalk-*/resources/environments/e-mfxtjckzpm/*",
+        "arn:aws:s3:::elasticbeanstalk-*/resources/environments/e-nc3yrdpgpm/*",
+        "arn:aws:s3:::elasticbeanstalk-*/resources/environments/e-4ccbtecffr/*",
+        "arn:aws:s3:::elasticbeanstalk-*/resources/environments/e-dphttajwbr/*"
+      ]
+    },
+    {
+      "Sid": "DenyHandBuiltLiveCertificates",
+      "Effect": "Deny",
+      "Action": "acm:*",
+      "Resource": [
+        "arn:aws:acm:*:*:certificate/96218d86-7ab6-41ac-ab19-ad31ec9c44c5",
+        "arn:aws:acm:*:*:certificate/f466eac3-6c91-4c5e-bb03-cc6f9a95b37b"
+      ]
+    },
+    {
+      "Sid": "DenyOidcProviderChanges",
+      "Effect": "Deny",
+      "Action": "iam:*OpenIDConnectProvider*",
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenyOtherEnvNames",
+      "Effect": "Deny",
+      "Action": "*",
+      "Resource": [
+        "arn:aws:s3:::<PREFIX>-tfstate-<ACCOUNT_ID>/<PREFIX>/production/*",
+        "arn:aws:s3:::<PREFIX>-production-*",
+        "arn:aws:s3:::elasticbeanstalk-*/<PREFIX>-production/*",
+        "arn:aws:rds:*:*:*:<PREFIX>-production-*",
+        "arn:aws:elasticache:*:*:*:<PREFIX>-production-*",
+        "arn:aws:elasticbeanstalk:*:*:*/<PREFIX>-production",
+        "arn:aws:elasticbeanstalk:*:*:*/<PREFIX>-production/*",
+        "arn:aws:iam::*:role/<PREFIX>-production-*",
+        "arn:aws:iam::*:instance-profile/<PREFIX>-production-*",
+        "arn:aws:logs:*:*:log-group:/aws/elasticbeanstalk/<PREFIX>-production-*",
+        "arn:aws:ssm:*:*:parameter/<PREFIX>-production/*",
+        "arn:aws:secretsmanager:*:*:secret:<PREFIX>-production/*",
+        "arn:aws:s3:::<PREFIX>-tfstate-<ACCOUNT_ID>/<PREFIX>/staging/*",
+        "arn:aws:s3:::<PREFIX>-staging-*",
+        "arn:aws:s3:::elasticbeanstalk-*/<PREFIX>-staging/*",
+        "arn:aws:rds:*:*:*:<PREFIX>-staging-*",
+        "arn:aws:elasticache:*:*:*:<PREFIX>-staging-*",
+        "arn:aws:elasticbeanstalk:*:*:*/<PREFIX>-staging",
+        "arn:aws:elasticbeanstalk:*:*:*/<PREFIX>-staging/*",
+        "arn:aws:iam::*:role/<PREFIX>-staging-*",
+        "arn:aws:iam::*:instance-profile/<PREFIX>-staging-*",
+        "arn:aws:logs:*:*:log-group:/aws/elasticbeanstalk/<PREFIX>-staging-*",
+        "arn:aws:ssm:*:*:parameter/<PREFIX>-staging/*",
+        "arn:aws:secretsmanager:*:*:secret:<PREFIX>-staging/*"
+      ]
+    },
+    {
+      "Sid": "DenyOtherEnvTags",
+      "Effect": "Deny",
+      "Action": "*",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Environment": [
+            "production",
+            "staging"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "DenySendingEmail",
+      "Effect": "Deny",
+      "Action": "ses:Send*",
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenyStateBucketConfiguration",
+      "Effect": "Deny",
+      "Action": [
+        "s3:CreateBucket",
+        "s3:DeleteBucket*",
+        "s3:PutBucket*",
+        "s3:PutEncryptionConfiguration",
+        "s3:PutLifecycleConfiguration",
+        "s3:PutReplicationConfiguration"
+      ],
+      "Resource": "arn:aws:s3:::<PREFIX>-tfstate-<ACCOUNT_ID>"
+    },
+    {
+      "Sid": "DenyListingOtherStateKeys",
+      "Effect": "Deny",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::<PREFIX>-tfstate-<ACCOUNT_ID>",
+      "Condition": {
+        "StringNotLike": {
+          "s3:prefix": [
+            "<PREFIX>/test/*",
+            "env:/*"
+          ]
+        },
+        "Null": {
+          "s3:prefix": "false"
+        }
+      }
+    },
+    {
+      "Sid": "DenyConfigurationTemplates",
+      "Effect": "Deny",
+      "Action": "elasticbeanstalk:CreateConfigurationTemplate",
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenyUserDataReads",
+      "Effect": "Deny",
+      "Action": "ec2:DescribeInstanceAttribute",
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {
+          "aws:ResourceTag/Environment": "test"
+        }
+      }
+    },
+    {
+      "Sid": "DenyOwnLaunchTemplateDataReads",
+      "Effect": "Deny",
+      "Action": [
+        "autoscaling:DescribeLaunchConfigurations",
+        "ec2:DescribeLaunchTemplateVersions"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "Bool": {
+          "aws:ViaAWSService": "false"
+        }
+      }
+    },
+    {
+      "Sid": "DenySecretValueCalls",
+      "Effect": "Deny",
+      "Action": [
+        "secretsmanager:CancelRotateSecret",
+        "secretsmanager:CreateSecret",
+        "secretsmanager:DeleteResourcePolicy",
+        "secretsmanager:DeleteSecret",
+        "secretsmanager:GetSecretValue",
+        "secretsmanager:PutResourcePolicy",
+        "secretsmanager:PutSecretValue",
+        "secretsmanager:RemoveRegionsFromReplication",
+        "secretsmanager:ReplicateSecretToRegions",
+        "secretsmanager:RestoreSecret",
+        "secretsmanager:RotateSecret",
+        "secretsmanager:StopReplicationToReplica",
+        "secretsmanager:TagResource",
+        "secretsmanager:UntagResource",
+        "secretsmanager:UpdateSecret",
+        "secretsmanager:UpdateSecretVersionStage"
+      ],
+      "Resource": "arn:aws:secretsmanager:*:*:secret:<PREFIX>-*"
+    }
+  ]
+}

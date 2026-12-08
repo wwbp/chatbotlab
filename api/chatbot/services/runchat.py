@@ -87,6 +87,10 @@ async def _db_call(fn, *args, **kwargs):
 
 _MOCK_LLM = os.getenv("MOCK_LLM", "false").lower() == "true"
 _MOCK_LLM_P50_MS = int(os.getenv("MOCK_LLM_P50_MS", "900"))
+# The mock's reply; the e2e stack sets several sentences to get several chunks.
+_MOCK_LLM_REPLY = os.getenv(
+    "MOCK_LLM_REPLY", "This is a mock response for load testing."
+)
 
 
 async def save_chat_to_db(
@@ -144,6 +148,20 @@ async def save_chat_to_db(
         import traceback
 
         traceback.print_exc()
+
+
+async def kani_reply(engine, system_prompt, chat_history, query):
+    """Send one message through kani and return the reply text.
+
+    run_chat_round's LLM call; check_models uses it too, so a model check
+    exercises exactly what a participant's message does.
+    """
+    kani = Kani(engine, system_prompt=system_prompt, chat_history=chat_history)
+    response_text = ""
+    async for msg in kani.full_round(query=query):
+        if hasattr(msg, "text") and isinstance(msg.text, str):
+            response_text += msg.text + " "
+    return response_text.strip()
 
 
 async def run_chat_round(bot_name, conversation_id, participant_id, message):
@@ -306,23 +324,18 @@ async def run_chat_round(bot_name, conversation_id, participant_id, message):
         # Redis, DB reads/writes, and all other infrastructure are still exercised.
         _delay = random.lognormvariate(math.log(_MOCK_LLM_P50_MS), 0.4) / 1000
         await asyncio.sleep(_delay)
-        response_text = "This is a mock response for load testing."
+        response_text = _MOCK_LLM_REPLY
     else:
         engine = get_or_create_engine_from_model(bot.ai_model, engine_instances)
-        kani = Kani(
-            engine, system_prompt=system_prompt, chat_history=prompt.kani_history()
+        response_text = await kani_reply(
+            engine, system_prompt, prompt.kani_history(), prompt.query
         )
-        response_text = ""
-
-        async for msg in kani.full_round(query=prompt.query):
-            if hasattr(msg, "text") and isinstance(msg.text, str):
-                response_text += msg.text + " "
-
-        response_text = response_text.strip()
 
         # Debug logging for Bedrock engine
         if bot.ai_model.provider.name == "Bedrock":
-            logger.info(f"Bedrock engine response: '{response_text}'")
+            # Length only: the reply is study data, and this output is
+            # streamed to CloudWatch.
+            logger.info(f"Bedrock engine response length: {len(response_text)}")
             logger.info(f"System prompt length: {len(system_prompt)}")
             logger.info(f"Chat history length: {len(chat_history_json)}")
 

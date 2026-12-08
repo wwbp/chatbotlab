@@ -184,7 +184,10 @@ class TestChatbotIntegration(TestCase):
 
             await sync_to_async(verify_legacy_bot)()
 
-            # Clean up legacy bot
+            # Clean up legacy bot (its utterances first, or it can't be deleted)
+            await sync_to_async(
+                Utterance.objects.filter(bot_name=legacy_bot.name).delete
+            )()
             await sync_to_async(legacy_bot.delete)()
 
     def test_model_capabilities_integration(self):
@@ -225,7 +228,7 @@ def run_integration_tests():
     import django
 
     # Setup Django
-    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "generic_chatbot.settings")
+    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "chatbotlab.settings")
     django.setup()
 
     # Create test instance and run tests

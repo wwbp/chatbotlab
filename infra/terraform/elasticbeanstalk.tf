@@ -3,16 +3,20 @@
 #
 # Elastic Beanstalk manages the EC2 instances, load balancer, auto-scaling
 # group, and health monitoring for me. I give it a Docker platform so it runs
-# the existing Dockerfile from the generic_chatbot/ directory.
+# the existing Dockerfile from the api/ directory.
 #
 # I inject every environment variable the application needs directly into the
 # EB environment configuration. Terraform resolves all the values (database
 # endpoint, Redis URL, S3 bucket name) from the other resources in this
-# configuration, so there is nothing to copy and paste manually.
+# configuration, so there is nothing to copy and paste manually. Secrets are
+# the exception: the environment gets only the NAMES of their Secrets Manager
+# secrets (APP_SECRET_ID, DATABASE_SECRET_ID), and the application reads the
+# values at start. An EB setting is readable by anyone who can describe the
+# environment and is kept in Terraform state.
 #
 # Important: Terraform provisions the infrastructure here. The application
 # code is deployed separately by the GitHub Actions workflow
-# (.github/workflows/staging.yml / production.yml). On first apply, EB will
+# (.github/workflows/production.yml; by hand on the test stack). On first apply, EB will
 # be in a "No Data" health state until the first `eb deploy` runs — that is
 # expected and not an error.
 #
@@ -93,6 +97,30 @@ resource "aws_elastic_beanstalk_environment" "chatbot_api" {
     name      = "SecurityGroups"
     value     = aws_security_group.load_balancer.id
   }
+  # HTTPS only, as live production: CloudFront connects https-only to the
+  # origin name (dns.tf) and checks this certificate against it. The port 80
+  # listener is off, so nothing reaches the app in clear text; the load
+  # balancer still forwards to the instances on port 80 inside the VPC.
+  setting {
+    namespace = "aws:elbv2:listener:443"
+    name      = "Protocol"
+    value     = "HTTPS"
+  }
+  setting {
+    namespace = "aws:elbv2:listener:443"
+    name      = "SSLCertificateArns"
+    value     = aws_acm_certificate_validation.origin.certificate_arn
+  }
+  setting {
+    namespace = "aws:elbv2:listener:443"
+    name      = "SSLPolicy"
+    value     = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+  }
+  setting {
+    namespace = "aws:elbv2:listener:default"
+    name      = "ListenerEnabled"
+    value     = "false"
+  }
 
   # ----- Instances -----------------------------------------------------------
   # DisableIMDSv1=true is the flag that tells EB to use a launch template
@@ -120,17 +148,20 @@ resource "aws_elastic_beanstalk_environment" "chatbot_api" {
   }
 
   # ----- Auto scaling --------------------------------------------------------
+  # 0 instances while the migration window is open (migration.tf): a running
+  # app writes to the database (and its entrypoint runs migrate) while the
+  # copy empties, loads and verifies it. Closing the window starts it again.
   setting {
     namespace = "aws:autoscaling:asg"
     name      = "MinSize"
-    value     = "1"
+    value     = var.migration_window ? "0" : "1"
   }
   setting {
     namespace = "aws:autoscaling:asg"
     name      = "MaxSize"
     # Caller-controlled: 1 is plenty for most studies, raise it if hundreds of
     # conversations run at once.
-    value = tostring(var.eb_max_instances)
+    value = var.migration_window ? "0" : tostring(var.eb_max_instances)
   }
 
   # ----- Health check --------------------------------------------------------
@@ -172,10 +203,28 @@ resource "aws_elastic_beanstalk_environment" "chatbot_api" {
     value     = "enhanced"
   }
 
+  # Logs go to CloudWatch (/aws/elasticbeanstalk/<environment>/...). The
+  # instances may not upload log bundles to Elastic Beanstalk's shared bucket
+  # (permissions boundary), so this is the only way to read eb-engine.log and
+  # the container's output. The test stack's log groups go with it.
+  dynamic "setting" {
+    for_each = {
+      StreamLogs        = "true"
+      RetentionInDays   = "30"
+      DeleteOnTerminate = var.environment == "test" ? "true" : "false"
+    }
+    content {
+      namespace = "aws:elasticbeanstalk:cloudwatch:logs"
+      name      = setting.key
+      value     = setting.value
+    }
+  }
+
   # ===========================================================================
   # Application environment variables
-  # All secrets and endpoints are injected here so the application code never
-  # needs to know where it is running — it just reads os.getenv().
+  # Endpoints and the names of the secrets are injected here, so the
+  # application code never needs to know where it is running.
+  # tests/secrets.tftest.hcl refuses a setting that carries a secret value.
   # ===========================================================================
 
   # ----- Django core ---------------------------------------------------------
@@ -189,10 +238,13 @@ resource "aws_elastic_beanstalk_environment" "chatbot_api" {
     name      = "BACKEND_ENVIRONMENT"
     value     = var.environment
   }
+  # SECRET_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY and SURVEY_INGEST_TOKEN,
+  # from the secret an administrator fills (secrets.tf). The name, not the ARN: it
+  # survives the secret being recreated.
   setting {
     namespace = "aws:elasticbeanstalk:application:environment"
-    name      = "SECRET_KEY"
-    value     = local.django_secret_key
+    name      = "APP_SECRET_ID"
+    value     = data.aws_secretsmanager_secret.app.name
   }
   setting {
     namespace = "aws:elasticbeanstalk:application:environment"
@@ -203,8 +255,8 @@ resource "aws_elastic_beanstalk_environment" "chatbot_api" {
   }
 
   # Browsers send Origin on every admin POST. Django compares it against the
-  # request's own origin, which here is http://<eb-cname> — CloudFront reaches
-  # this environment over HTTP and forwards every viewer header except Host —
+  # request's own origin, which here is http://<prefix>-origin.<zone> — the
+  # Host CloudFront sends, and Django sees plain HTTP from the load balancer —
   # while the browser sends https://<cloudfront-domain>. Without the real
   # front-end origin listed, every admin login fails with
   # "CSRF verification failed" and settings.py falls back to the wwbp domains,
@@ -230,11 +282,6 @@ resource "aws_elastic_beanstalk_environment" "chatbot_api" {
   # ----- Database ------------------------------------------------------------
   setting {
     namespace = "aws:elasticbeanstalk:application:environment"
-    name      = "DATABASE_ENGINE"
-    value     = "django.db.backends.mysql"
-  }
-  setting {
-    namespace = "aws:elasticbeanstalk:application:environment"
     name      = "DATABASE_HOST"
     value     = aws_db_instance.main.address
   }
@@ -248,15 +295,39 @@ resource "aws_elastic_beanstalk_environment" "chatbot_api" {
     name      = "DATABASE_NAME"
     value     = "chatbot_db"
   }
+  # The master user's name and password, from the secret RDS keeps (rds.tf).
   setting {
     namespace = "aws:elasticbeanstalk:application:environment"
-    name      = "DATABASE_USER"
-    value     = "chatbot_user"
+    name      = "DATABASE_SECRET_ID"
+    value     = aws_db_instance.main.master_user_secret[0].secret_arn
   }
+  # Django under ASGI must open a connection per request: a kept connection
+  # is shared across threads and breaks under load (technical reference,
+  # "Known gotchas"). Set explicitly so a hand-set value cannot linger.
   setting {
     namespace = "aws:elasticbeanstalk:application:environment"
-    name      = "DATABASE_PASSWORD"
-    value     = var.db_password
+    name      = "CONN_MAX_AGE"
+    value     = "0"
+  }
+
+  # ----- Server --------------------------------------------------------------
+  # Read by the Dockerfile CMD. Uvicorn workers are async, so two per vCPU of
+  # a t3.small (2 vCPU, 2 GB) is enough and fits in memory. With ASGI and
+  # CONN_MAX_AGE=0 each in-flight request holds its own database connection,
+  # so connections follow concurrent requests across all instances (1 to 3
+  # in production), not the worker count; watch RDS DatabaseConnections
+  # against max_connections when scaling out.
+  setting {
+    namespace = "aws:elasticbeanstalk:application:environment"
+    name      = "GUNICORN_WORKERS"
+    value     = "4"
+  }
+  # Load-test switch: on, participants get canned replies. Pinned off so a
+  # value set by hand during a load test cannot survive into a study.
+  setting {
+    namespace = "aws:elasticbeanstalk:application:environment"
+    name      = "MOCK_LLM"
+    value     = "false"
   }
 
   # ----- Cache ---------------------------------------------------------------
@@ -280,38 +351,19 @@ resource "aws_elastic_beanstalk_environment" "chatbot_api" {
     value     = var.aws_region
   }
 
-  # ----- AI provider keys ----------------------------------------------------
-  setting {
-    namespace = "aws:elasticbeanstalk:application:environment"
-    name      = "OPENAI_API_KEY"
-    value     = var.openai_api_key
-  }
-  setting {
-    namespace = "aws:elasticbeanstalk:application:environment"
-    name      = "ANTHROPIC_API_KEY"
-    value     = var.anthropic_api_key
-  }
-
-  # Shared secret for /api/survey_response/, the endpoint the survey tool POSTs
-  # participant answers to. Empty means the endpoint rejects everything, which
-  # is the right default for studies that do not use survey context.
-  setting {
-    namespace = "aws:elasticbeanstalk:application:environment"
-    name      = "SURVEY_INGEST_TOKEN"
-    value     = var.survey_ingest_token
-  }
-
   # ----- Email ---------------------------------------------------------------
-  # Staff invites and password resets (api/chatbot/staff_auth.py). An unset
-  # value is left out rather than sent empty: settings.py reads these with
-  # os.getenv(name, default), and an empty string would replace the default.
-  # The matching SES permission is in iam.tf.
+  # Staff invites and password resets (api/chatbot/staff_auth.py). Production
+  # sends through SES and the test stack prints to its log unless the
+  # variables say otherwise (locals.tf). An unset value is left out rather
+  # than sent empty: settings.py reads these with os.getenv(name, default),
+  # and an empty string would replace the default. The matching SES
+  # permission is in iam.tf.
   dynamic "setting" {
     for_each = {
       for name, value in {
         SITE_URL           = local.site_url
-        EMAIL_BACKEND      = var.email_backend
-        DEFAULT_FROM_EMAIL = var.default_from_email
+        EMAIL_BACKEND      = local.email_backend
+        DEFAULT_FROM_EMAIL = local.default_from_email
       } : name => value if value != ""
     }
     content {
@@ -322,22 +374,23 @@ resource "aws_elastic_beanstalk_environment" "chatbot_api" {
   }
 
   # ----- Admin panel ---------------------------------------------------------
-  # DJANGO_SUPERUSER_* env vars trigger superuser creation on first deploy.
-  # api/entrypoint.sh calls `manage.py createsuperuser --noinput` when these
-  # are present. Idempotent — subsequent deploys leave the existing user alone.
-  setting {
-    namespace = "aws:elasticbeanstalk:application:environment"
-    name      = "DJANGO_SUPERUSER_USERNAME"
-    value     = "admin"
-  }
-  setting {
-    namespace = "aws:elasticbeanstalk:application:environment"
-    name      = "DJANGO_SUPERUSER_EMAIL"
-    value     = "admin@example.com"
-  }
-  setting {
-    namespace = "aws:elasticbeanstalk:application:environment"
-    name      = "DJANGO_SUPERUSER_PASSWORD"
-    value     = var.admin_panel_password
+  # api/entrypoint.sh runs `manage.py createsuperuser --noinput` on every
+  # container start while DJANGO_SUPERUSER_PASSWORD is set (an existing user
+  # makes it fail harmlessly). Only the test stack, whose database starts
+  # empty, gets these. Production's database is copied from the live one with
+  # its real admins: creating accounts at boot there would add an 'admin'
+  # superuser whose password sits in Terraform state. If production ever needs
+  # one, run `manage.py createsuperuser` once by hand.
+  dynamic "setting" {
+    for_each = var.environment == "test" ? {
+      DJANGO_SUPERUSER_USERNAME = "admin"
+      DJANGO_SUPERUSER_EMAIL    = "admin@example.com"
+      DJANGO_SUPERUSER_PASSWORD = var.admin_panel_password
+    } : {}
+    content {
+      namespace = "aws:elasticbeanstalk:application:environment"
+      name      = setting.key
+      value     = setting.value
+    }
   }
 }

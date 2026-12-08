@@ -224,7 +224,8 @@ def _spawn(conn, sql, writable=False):
         # year) with the app's own statements queued behind us.
         preamble += "SET SESSION lock_wait_timeout = 10;"
     if conn.version and conn.flavour == "mysql":
-        # MySQL 8 caches information_schema statistics (AUTO_INCREMENT) for a day.
+        # MySQL 8 caches information_schema statistics (AUTO_INCREMENT) for a
+        # day. (A table not yet opened is still stale: see _tables.)
         preamble += "SET SESSION information_schema_stats_expiry = 0;"
     # In --init-command, which the client runs on connecting: nothing on
     # stdin can come before it, and it overrides any init-command in a file.
@@ -322,27 +323,68 @@ def check_different(src, dst):
 DEFINITION_PRIVILEGES = ("SELECT", "SHOW VIEW", "TRIGGER", "EVENT", "EXECUTE")
 
 
+# "GRANT <privileges> ON *.* TO" or "... ON `db`.* TO". The privilege list is
+# bare words only, so a table, column, routine or proxy grant never matches,
+# even when an object name contains " ON *.* TO ".
+_GRANT = re.compile(
+    r"(GRANT|REVOKE) ([A-Z0-9_, ]+) ON (\*|`(?:[^`]|``)+`)\.\* (?:TO|FROM) "
+)
+GLOBAL_ONLY = {"PROCESS", "SUPER"}  # ALL on a database does not include them
+
+
+def _db_matches(pattern, name, wildcards):
+    """Whether a grant's database pattern covers ``name``. With ``wildcards``
+    it is SQL LIKE (% and _, backslash escapes); without (MySQL with
+    partial_revokes=ON) only the escapes are undone. A lone trailing
+    backslash matches nothing."""
+    tokens = re.findall(r"\\.|.", pattern, re.DOTALL)
+    if tokens and tokens[-1] == "\\":
+        return False
+    wild = {"%": ".*", "_": "."} if wildcards else {}
+    regex = "".join(
+        re.escape(t[1:]) if t[0] == "\\" else wild.get(t, re.escape(t)) for t in tokens
+    )
+    return re.fullmatch(regex, name, re.DOTALL) is not None
+
+
 def missing_privileges(conn, needed):
-    """Privileges in ``needed`` the account holds neither globally nor on the
-    database. Grants made through roles are not seen here: this fails safe."""
-    me = "REPLACE(GRANTEE, CHAR(39), '') = CURRENT_USER()"
-    held = {
-        row[0]
-        for row in query(
-            conn,
-            f"SELECT PRIVILEGE_TYPE FROM information_schema.USER_PRIVILEGES WHERE {me}"
-            " UNION SELECT PRIVILEGE_TYPE FROM information_schema.SCHEMA_PRIVILEGES"
-            f" WHERE {me} AND DATABASE() LIKE TABLE_SCHEMA",
-        )
-    }
-    return [p for p in needed if p not in held]
+    """Privileges in ``needed`` the session holds neither globally nor on the
+    database, directly or through an active role.
+
+    Plain SHOW GRANTS lists the current session's effective grants: the
+    account's own plus those of its active roles (MySQL 8: expanded into the
+    account's lines; MariaDB: the active role's own lines). information_schema
+    shows direct grants only, and misses e.g. the RDS master's
+    rds_superuser_role. A role granted but not active is listed by neither.
+    """
+    # MySQL with partial_revokes=ON takes % and _ in grants literally.
+    wildcards = True
+    if conn.flavour == "mysql":
+        wildcards = query(conn, "SELECT @@partial_revokes")[0][0] in ("0", "OFF")
+    held = set()
+    revoked = set()
+    for (line,) in query(conn, "SHOW GRANTS"):
+        m = _GRANT.match(line or "")
+        if not m:
+            continue
+        verb, privileges, scope = m.groups()
+        pattern = scope[1:-1].replace("``", "`")
+        if scope != "*" and not _db_matches(pattern, conn.database, wildcards):
+            continue
+        names = {p.strip() for p in privileges.split(",")}
+        if names & {"ALL", "ALL PRIVILEGES"}:
+            names = set(needed) if scope == "*" else set(needed) - GLOBAL_ONLY
+        # MySQL partial revokes ("REVOKE ... ON `db`.* FROM") take away.
+        (held if verb == "GRANT" else revoked).update(names)
+    return [p for p in needed if p not in held - revoked]
 
 
 def require_definition_privileges(conn):
     missing = missing_privileges(conn, DEFINITION_PRIVILEGES)
     if missing:
         raise Refuse(
-            f"{conn.role}: the account lacks {', '.join(missing)} on {conn.database}; "
+            f"{conn.role}: the account lacks {', '.join(missing)} on {conn.database} "
+            "(directly or through an active role); "
             "without them triggers, events, routines or view definitions are "
             "invisible and would compare as equal. Grant "
             f"{', '.join(DEFINITION_PRIVILEGES)} on the database.",
@@ -366,13 +408,36 @@ def connect_both(args):
 _HERE = "TABLE_SCHEMA = DATABASE()"
 
 
-def _rows(conn, columns, table, where=_HERE, order=""):
+def _rows(conn, columns, table, where=_HERE, order="", before=""):
     names = [c.split(" AS ")[-1].split(".")[-1].lower() for c in columns]
     sql = f"SELECT {', '.join(columns)} FROM information_schema.{table} WHERE {where}"
     return [
         dict(zip(names, row, strict=True))
-        for row in query(conn, sql + (f" ORDER BY {order}" if order else ""))
+        for row in query(conn, before + sql + (f" ORDER BY {order}" if order else ""))
     ]
+
+
+def _tables(conn, columns, order=""):
+    """information_schema.TABLES rows, each base table opened first.
+
+    Until MySQL 8 opens a table after a server start (a snapshot restore is
+    one), TABLES.AUTO_INCREMENT shows the persisted counter, which is the last
+    value used (one below the next), or NULL if none was ever used, whatever
+    information_schema_stats_expiry says. Opening it (any SELECT, even
+    LIMIT 0) loads the real counter, the one the next INSERT gets, into the
+    server-wide InnoDB dictionary cache (any session's open would do, and
+    eviction from it is server-wide too), so each table is opened
+    immediately before the read, in the same statement batch. An error
+    opening a table is the read's error. MariaDB opens tables to answer
+    anyway. Nothing is computed: the value read is the server's own.
+    """
+    names = query(
+        conn,
+        f"SELECT TABLE_NAME FROM information_schema.TABLES WHERE {_HERE} "
+        "AND TABLE_TYPE = 'BASE TABLE'",
+    )
+    opening = "".join(f"SELECT 1 FROM {q(name)} LIMIT 0;" for (name,) in names)
+    return _rows(conn, columns, "TABLES", order=order, before=opening)
 
 
 def read_schema(conn):
@@ -397,7 +462,7 @@ def read_schema(conn):
         "triggers": {},
         "events": {},
     }
-    for row in _rows(
+    for row in _tables(
         conn,
         [
             "TABLE_NAME",
@@ -407,7 +472,6 @@ def read_schema(conn):
             "ROW_FORMAT",
             "AUTO_INCREMENT",
         ],
-        "TABLES",
     ):
         if row["table_type"] == "VIEW":
             continue  # read below, from information_schema.VIEWS
@@ -835,11 +899,10 @@ def server_info(conn):
 
 def table_activity(conn):
     """(everything listed, base tables) with exact row counts on the latter."""
-    listed = _rows(
+    listed = _tables(
         conn,
         ["TABLE_NAME", "TABLE_TYPE", "ENGINE", "AUTO_INCREMENT", "UPDATE_TIME",
          "DATA_LENGTH + INDEX_LENGTH AS bytes"],
-        "TABLES",
         order="TABLE_NAME",
     )  # fmt: skip
     base = [r for r in listed if r["table_type"] == "BASE TABLE"]
@@ -909,7 +972,7 @@ def quiesced_problem(src, seconds):
     watch. This is a sample, not a proof: stop the app first. The proof is
     verify, which fails if the source changed after the dump.
     """
-    if missing_privileges(src, ["PROCESS"]) and missing_privileges(src, ["SUPER"]):
+    if missing_privileges(src, ["PROCESS"]):
         return (
             "the source account cannot see other sessions (they would all look "
             "absent); grant PROCESS on *.* to it"
@@ -1062,7 +1125,8 @@ def step_preflight(args):
     missing = missing_privileges(src, DEFINITION_PRIVILEGES)
     if missing:
         problem = (
-            f"the source account lacks {', '.join(missing)} on the whole database; "
+            f"the source account lacks {', '.join(missing)} on the whole database "
+            "(directly or through an active role); "
             "tables, views, triggers, events or routines it cannot see would "
             "silently be left out of the dump"
         )
@@ -1269,9 +1333,10 @@ def _names(objects):
 
 
 def _other_sessions(conn):
-    """Other sessions using this database. Without PROCESS they are invisible,
-    so that refuses rather than reporting none."""
-    if missing_privileges(conn, ["PROCESS"]) and missing_privileges(conn, ["SUPER"]):
+    """Other sessions using this database. Without PROCESS they are invisible
+    (SUPER alone does not show them), so that refuses rather than reporting
+    none."""
+    if missing_privileges(conn, ["PROCESS"]):
         raise Refuse(
             f"the {conn.role} account cannot see other sessions; grant PROCESS on *.*"
         )
@@ -1318,6 +1383,95 @@ def lossy_floats(conn):
         if n:
             found.append(f"{row['table_name']}.{row['column_name']} ({n} rows)")
     return found
+
+
+class _Float(str):
+    """A non-integer JSON number, kept as the text the server printed."""
+
+
+def _float_paths(node, path="$"):
+    """(JSON path, number text) for every non-integer number in a document."""
+    if isinstance(node, _Float):
+        yield path, node
+    elif isinstance(node, dict):
+        for key, value in node.items():
+            yield from _float_paths(
+                value, f"{path}.{json.dumps(key, ensure_ascii=False)}"
+            )
+    elif isinstance(node, list):
+        for i, value in enumerate(node):
+            yield from _float_paths(value, f"{path}[{i}]")
+
+
+def exact_json_sql(conn):
+    """UPDATE statements that restore doubles inside JSON, bit for bit.
+
+    The server prints a JSON double exactly, but its JSON parser reads some
+    of them back one bit off (MySQL 8.0 and 8.4; 2026-12-01 rehearsal), so a
+    value can change on its way through the dump's text. A SQL number literal
+    is read exactly, so each such row gets one JSON_SET that puts every double
+    back from a literal. MariaDB has no JSON type (it is text): nothing to do.
+
+    Returns a list, empty when no row needs it, which is the usual case.
+    """
+    if conn.flavour != "mysql":
+        return []
+    triggered = {
+        row["event_object_table"]
+        for row in _rows(
+            conn,
+            ["EVENT_OBJECT_TABLE"],
+            "TRIGGERS",
+            "TRIGGER_SCHEMA = DATABASE() AND EVENT_MANIPULATION = 'UPDATE'",
+        )
+    }
+    statements = []
+    for name, table in sorted(read_schema(conn)["tables"].items()):
+        columns, key = table["column"], table["primary_key"]
+        # What an UPDATE of this table cannot do safely, if anything.
+        problem = ""
+        if not key or any(columns[k]["data_type"] not in INTEGER_TYPES for k in key):
+            # A text key cannot be matched for certain ('NULL', '1,2', latin1).
+            problem = "no integer primary key"
+        elif name in triggered:
+            problem = "an UPDATE trigger"
+        elif any("on update" in (c["extra"] or "").lower() for c in columns.values()):
+            problem = "an ON UPDATE column, which the repair would change"
+        for column, spec in columns.items():
+            if spec["data_type"] != "json":
+                continue
+            t, c = q(name), q(column)
+            keys = ", ".join(q(k) for k in key) or "NULL"
+            for *ids, text in query(
+                conn,
+                f"SELECT {keys}, CAST({c} AS CHAR) FROM {t} "
+                f"WHERE CAST(CAST({c} AS CHAR) AS JSON) <> {c} ORDER BY {keys}",
+            ):
+                sets = ", ".join(
+                    f"CONVERT(0x{path.encode().hex()} USING utf8mb4), "
+                    + (number if "e" in number.lower() else number + "E0")
+                    for path, number in _float_paths(
+                        json.loads(text, parse_float=_Float)
+                    )
+                )
+                if not sets:
+                    # Not a double (a date or a blob inside JSON reads back as
+                    # a string): the text is copied as it always was, and
+                    # verify compares it.
+                    continue
+                if problem:
+                    raise Refuse(
+                        f"{name}.{column} holds numbers that change when the server "
+                        "reads them back from text, and the tool cannot put them "
+                        f"right: the table has {problem}. Copy this column another way.",
+                    )
+                if not all(re.fullmatch(r"-?\d+", i or "") for i in ids):
+                    raise Refuse(f"{name}: a primary key value is not an integer")
+                where = " AND ".join(f"{q(k)} = {i}" for k, i in zip(key, ids))
+                statements.append(
+                    f"UPDATE {t} SET {c} = JSON_SET({c}, {sets}) WHERE {where};\n"
+                )
+    return statements
 
 
 def step_dump(args):
@@ -1381,6 +1535,9 @@ def step_dump(args):
             f"values would change in the copy: {', '.join(lossy)}. Convert the "
             "column(s) to DOUBLE on the source first, or copy them another way.",
         )
+    repairs = exact_json_sql(src)
+    # COMMIT: a target with autocommit off would roll the repairs back.
+    exact = "".join([*repairs, "COMMIT;\n"] if repairs else []).encode()
     options = list(DUMP_OPTIONS)
     if objects["PROCEDURE"] or objects["FUNCTION"]:
         options.append("--routines")
@@ -1416,6 +1573,11 @@ def step_dump(args):
                 digest.update(chunk)
                 size += len(chunk)
                 tail = (tail + chunk)[-200:]
+            # After the dump's own last line, so the rows exist and the
+            # session is back to its defaults. Part of the file: one checksum.
+            out.write(exact)
+            digest.update(exact)
+            size += len(exact)
             out.flush()
             os.fsync(out.fileno())
     except BaseException as error:
@@ -1461,6 +1623,7 @@ def step_dump(args):
         )
     say(
         f"dump: {len(objects['TABLE'])} tables, {size / 1e6:.1f} MB written to {path}\n"
+        f"dump: {len(repairs)} row(s) with a JSON number put back exactly\n"
         f"dump: sha256 {digest.hexdigest()}"
     )
     return 0

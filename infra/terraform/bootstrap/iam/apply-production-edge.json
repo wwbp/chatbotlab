@@ -1,0 +1,302 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadCloudFrontPrefixList",
+      "Effect": "Allow",
+      "Action": "ec2:GetManagedPrefixList*",
+      "Resource": "arn:aws:ec2:*:aws:prefix-list/*"
+    },
+    {
+      "Sid": "ElastiCacheServerlessEndpoint",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateVpcEndpoint",
+        "ec2:DeleteVpcEndpoints"
+      ],
+      "Resource": "arn:aws:ec2:*:<ACCOUNT_ID>:vpc-endpoint/*",
+      "Condition": {
+        "Bool": {
+          "aws:ViaAWSService": "true"
+        },
+        "StringLike": {
+          "ec2:VpceServiceName": "com.amazonaws.elasticache.serverless.*"
+        }
+      }
+    },
+    {
+      "Sid": "ElastiCacheServerlessEndpointTag",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": "arn:aws:ec2:*:<ACCOUNT_ID>:vpc-endpoint/*",
+      "Condition": {
+        "Bool": {
+          "aws:ViaAWSService": "true"
+        },
+        "StringEquals": {
+          "ec2:CreateAction": "CreateVpcEndpoint",
+          "aws:RequestTag/AmazonElastiCacheManaged": "true"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "AmazonElastiCacheManaged"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "ElastiCacheServerlessEndpointModify",
+      "Effect": "Allow",
+      "Action": "ec2:ModifyVpcEndpoint",
+      "Resource": "arn:aws:ec2:*:<ACCOUNT_ID>:vpc-endpoint/*",
+      "Condition": {
+        "Bool": {
+          "aws:ViaAWSService": "true"
+        },
+        "StringEquals": {
+          "aws:ResourceTag/AmazonElastiCacheManaged": "true"
+        }
+      }
+    },
+    {
+      "Sid": "CreateWithoutResource",
+      "Effect": "Allow",
+      "Action": [
+        "cloudfront:CreateFunction",
+        "cloudfront:CreateOriginAccessControl"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "TagOnCreateCloudFront",
+      "Effect": "Allow",
+      "Action": "cloudfront:TagResource",
+      "Resource": "arn:aws:cloudfront::<ACCOUNT_ID>:distribution/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Environment": "production",
+          "aws:RequestTag/Project": "<PREFIX>"
+        },
+        "Null": {
+          "aws:ResourceTag/Project": "true",
+          "aws:ResourceTag/Environment": "true"
+        },
+        "ForAllValues:StringLike": {
+          "aws:TagKeys": [
+            "Environment",
+            "ManagedBy",
+            "Name",
+            "Project",
+            "Purpose",
+            "Tier",
+            "aws:cloudformation:*",
+            "elasticbeanstalk:*"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "TagOnCreateAcm",
+      "Effect": "Allow",
+      "Action": "acm:AddTagsToCertificate",
+      "Resource": "arn:aws:acm:*:<ACCOUNT_ID>:certificate/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Environment": "production",
+          "aws:RequestTag/Project": "<PREFIX>"
+        },
+        "Null": {
+          "aws:ResourceTag/Project": "true",
+          "aws:ResourceTag/Environment": "true"
+        },
+        "ForAllValues:StringLike": {
+          "aws:TagKeys": [
+            "Environment",
+            "ManagedBy",
+            "Name",
+            "Project",
+            "Purpose",
+            "Tier",
+            "aws:cloudformation:*",
+            "elasticbeanstalk:*"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "OwnCloudFrontFunctions",
+      "Effect": "Allow",
+      "Action": [
+        "cloudfront:DeleteFunction",
+        "cloudfront:DescribeFunction",
+        "cloudfront:GetFunction",
+        "cloudfront:PublishFunction",
+        "cloudfront:TestFunction",
+        "cloudfront:UpdateFunction"
+      ],
+      "Resource": "arn:aws:cloudfront::<ACCOUNT_ID>:function/<PREFIX>-production-*"
+    },
+    {
+      "Sid": "CloudFrontOriginAccessControls",
+      "Effect": "Allow",
+      "Action": [
+        "cloudfront:DeleteOriginAccessControl",
+        "cloudfront:GetOriginAccessControl"
+      ],
+      "Resource": "arn:aws:cloudfront::<ACCOUNT_ID>:origin-access-control/*"
+    },
+    {
+      "Sid": "ElasticBeanstalkLaunchTemplates",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateLaunchTemplate*",
+        "ec2:DeleteLaunchTemplate*"
+      ],
+      "Resource": "arn:aws:ec2:*:<ACCOUNT_ID>:launch-template/*"
+    },
+    {
+      "Sid": "ElasticBeanstalkAlarms",
+      "Effect": "Allow",
+      "Action": [
+        "cloudwatch:DeleteAlarms",
+        "cloudwatch:PutMetricAlarm"
+      ],
+      "Resource": "arn:aws:cloudwatch:*:<ACCOUNT_ID>:alarm:awseb-*"
+    },
+    {
+      "Sid": "TagOnCreateAlarms",
+      "Effect": "Allow",
+      "Action": "cloudwatch:TagResource",
+      "Resource": "arn:aws:cloudwatch:*:<ACCOUNT_ID>:alarm:awseb-*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Environment": "production",
+          "aws:RequestTag/Project": "<PREFIX>"
+        },
+        "Null": {
+          "aws:ResourceTag/Project": "true",
+          "aws:ResourceTag/Environment": "true"
+        },
+        "ForAllValues:StringLike": {
+          "aws:TagKeys": [
+            "Environment",
+            "ManagedBy",
+            "Name",
+            "Project",
+            "Purpose",
+            "Tier",
+            "aws:cloudformation:*",
+            "elasticbeanstalk:*"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "ElasticBeanstalkListeners",
+      "Effect": "Allow",
+      "Action": [
+        "elasticloadbalancing:CreateListener",
+        "elasticloadbalancing:DeleteListener"
+      ],
+      "Resource": "arn:aws:elasticloadbalancing:*:<ACCOUNT_ID>:listener/app/awseb-*/*/*"
+    },
+    {
+      "Sid": "ListenersOnOwnLoadBalancer",
+      "Effect": "Allow",
+      "Action": "elasticloadbalancing:CreateListener",
+      "Resource": "arn:aws:elasticloadbalancing:*:<ACCOUNT_ID>:loadbalancer/app/awseb-*/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Environment": "production",
+          "aws:ResourceTag/Project": "<PREFIX>"
+        }
+      }
+    },
+    {
+      "Sid": "ElasticBeanstalkStackNotYetCreated",
+      "Effect": "Allow",
+      "Action": [
+        "cloudformation:Describe*",
+        "cloudformation:GetTemplate",
+        "cloudformation:List*"
+      ],
+      "Resource": "arn:aws:cloudformation:*:<ACCOUNT_ID>:stack/awseb-*",
+      "Condition": {
+        "Null": {
+          "aws:ResourceTag/elasticbeanstalk:environment-id": "true"
+        }
+      }
+    },
+    {
+      "Sid": "ElasticBeanstalkLaunchConfigurationCheck",
+      "Effect": "Allow",
+      "Action": [
+        "autoscaling:CreateLaunchConfiguration",
+        "autoscaling:DeleteLaunchConfiguration"
+      ],
+      "Resource": "arn:aws:autoscaling:*:<ACCOUNT_ID>:launchConfiguration:*:launchConfigurationName/eb-*"
+    },
+    {
+      "Sid": "AutoScalingLaunchCheck",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:*:<ACCOUNT_ID>:instance/*",
+      "Condition": {
+        "ArnLike": {
+          "ec2:LaunchTemplate": "arn:aws:ec2:*:<ACCOUNT_ID>:launch-template/*"
+        }
+      }
+    },
+    {
+      "Sid": "ElasticBeanstalkBucketPolicy",
+      "Effect": "Allow",
+      "Action": "s3:PutBucketPolicy",
+      "Resource": "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>",
+      "Condition": {
+        "ForAnyValue:StringEquals": {
+          "aws:CalledVia": "elasticbeanstalk.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "ElasticBeanstalkAclWrites",
+      "Effect": "Allow",
+      "Action": "s3:PutObjectAcl",
+      "Resource": [
+        "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/<PREFIX>-production/*",
+        "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/resources/environments/e-*"
+      ],
+      "Condition": {
+        "ForAnyValue:StringEquals": {
+          "aws:CalledVia": "elasticbeanstalk.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "ElasticBeanstalkEnvironmentFiles",
+      "Effect": "Allow",
+      "Action": [
+        "s3:DeleteObject",
+        "s3:GetObject",
+        "s3:GetObjectAcl",
+        "s3:PutObject"
+      ],
+      "Resource": "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/resources/environments/e-*"
+    },
+    {
+      "Sid": "ElasticBeanstalkOwnApplicationAcl",
+      "Effect": "Allow",
+      "Action": "s3:GetObjectAcl",
+      "Resource": "arn:aws:s3:::elasticbeanstalk-*/<PREFIX>-production/*"
+    },
+    {
+      "Sid": "ElasticBeanstalkMarkerFile",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:GetObjectAcl"
+      ],
+      "Resource": "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/.elasticbeanstalk"
+    }
+  ]
+}

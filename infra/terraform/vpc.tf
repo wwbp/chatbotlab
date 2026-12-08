@@ -14,7 +14,7 @@
 #     enforced by security group rules in security_groups.tf.
 #
 # Using two AZs means the load balancer keeps working if one AWS data centre
-# has an outage. The database runs in a single AZ (cheaper for staging) but
+# has an outage. The database runs in a single AZ (cheaper) but
 # the subnet group covers both AZs so I can enable Multi-AZ later with no
 # infrastructure changes.
 # -----------------------------------------------------------------------------
@@ -119,7 +119,7 @@ resource "aws_route_table_association" "public" {
 
 resource "aws_db_subnet_group" "database" {
   name        = "${local.name_prefix}-database-subnet-group"
-  description = "I use these private subnets for the RDS MariaDB instance. Covering two AZs lets me enable Multi-AZ replication later without recreating this group."
+  description = "I use these private subnets for the RDS MySQL instance. Covering two AZs lets me enable Multi-AZ replication later without recreating this group."
   subnet_ids  = aws_subnet.private[*].id
 
   tags = {

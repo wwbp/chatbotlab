@@ -12,6 +12,12 @@ mock_provider "aws" {
       json = "{}"
     }
   }
+  # A real-looking account ID: the IAM roles' permissions boundary ARN embeds it.
+  mock_data "aws_caller_identity" {
+    defaults = {
+      account_id = "123456789012"
+    }
+  }
 }
 
 # main.tf also declares an aliased aws provider for us-east-1 (CloudFront).
@@ -23,8 +29,7 @@ mock_provider "random" {}
 
 variables {
   project_name         = "chatbotlab"
-  environment          = "staging"
-  db_password          = "test-password-not-real"
+  environment          = "test"
   admin_panel_password = "test-password-not-real"
 }
 
@@ -44,8 +49,8 @@ run "load_balancer_accepts_cloudfront_only" {
   assert {
     condition = alltrue([
       for rule in aws_security_group.load_balancer.ingress :
-      toset(rule.prefix_list_ids) == toset(["pl-cloudfront"]) && rule.from_port == 80
+      toset(rule.prefix_list_ids) == toset(["pl-cloudfront"]) && rule.from_port == 443 && rule.to_port == 443
     ])
-    error_message = "Only port 80 (CloudFront's http-only origin) from the CloudFront prefix list."
+    error_message = "Only port 443 (CloudFront's https-only origin) from the CloudFront prefix list."
   }
 }

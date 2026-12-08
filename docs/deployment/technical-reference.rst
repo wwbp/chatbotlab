@@ -23,7 +23,7 @@ Architecture overview
                                │
                       ┌────────┴────────┐
                       ▼                 ▼
-                 RDS MariaDB      ElastiCache
+                 RDS MySQL        ElastiCache
                  (private subnet) Serverless Redis
                                   (private subnet)
 
@@ -42,7 +42,7 @@ AWS resources provisioned
 
 All resources are provisioned by Terraform in ``infra/terraform/``. The name prefix for all
 resources is ``{PROJECT_PREFIX}-production``, where ``{PROJECT_PREFIX}`` is the value of
-``var.project_name`` (supplied to the workflows via the ``TF_PROJECT_PREFIX`` secret).
+``var.project_name``, ``chatbotlab`` (supplied to the workflows via the ``TF_PROJECT_PREFIX`` secret; see :doc:`../naming`).
 
 .. list-table::
    :header-rows: 1
@@ -62,7 +62,7 @@ resources is ``{PROJECT_PREFIX}-production``, where ``{PROJECT_PREFIX}`` is the 
      - ALB, auto-scaling, EC2 in public subnets
    * - RDS
      - ``aws_db_instance``
-     - MariaDB 10.11, ``db.t3.micro`` default, 20–100 GB gp3, private subnets only
+     - MySQL 8.4, ``db.t3.micro`` default, 20–100 GB gp3, private subnets only
    * - ElastiCache
      - ``aws_elasticache_serverless_cache``
      - Serverless Redis with TLS (``rediss://``), private subnets only
@@ -77,7 +77,7 @@ resources is ``{PROJECT_PREFIX}-production``, where ``{PROJECT_PREFIX}`` is the 
      - PriceClass_100 (US/Canada/Europe), OAC for S3 origin
    * - ACM certificate
      - ``aws_acm_certificate``
-     - Only when ``DOMAIN_NAME`` is set; must be in ``us-east-1``
+     - Only when ``domain_name`` is set in ``environments/{environment}.tfvars``; must be in ``us-east-1``
    * - IAM role (EB instance)
      - ``aws_iam_role``
      - Allows EC2 to read S3, write CloudWatch logs
@@ -99,20 +99,35 @@ Deployment workflows
 ---------------------
 
 ``deploy-infrastructure.yml`` (manual trigger only)
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Runs ``terraform apply`` against the remote S3 state backend. Steps:
+Pull requests never run it and get no AWS access: they run only the offline checks in ``ci.yml`` (job **Terraform test**: ``terraform fmt -check``, ``terraform validate``, the mocked ``terraform test`` and ``check_workflows.py``). Setup is in ``infra/terraform/README.md``, section "Running Terraform from GitHub Actions".
 
-1. **Check required secrets**. Validates presence and GH_PAT write access before touching AWS.
-2. **Bootstrap state bucket**. Creates ``{PROJECT_PREFIX}-tfstate-{ACCOUNT_ID}`` if absent (idempotent).
-3. **Terraform init**. Points to the state file of the environment selected in the ``environment`` input. A second run on the same environment stops with a lock error.
-4. **ACM certificate** (custom domain only). Targeted apply, so the validation CNAME can be printed before the full apply blocks waiting for DNS.
-5. **Print DNS validation record** (custom domain only). Written to the workflow Summary.
-6. **``terraform apply``**. Full infrastructure apply.
-7. **Write deployment secrets**. Uses ``GH_PAT`` to write all downstream secrets (``AWS_ROLE_NAME``, ``AWS_S3_PROD_BUCKET_NAME_FRONTEND``, etc.) directly into the GitHub repo via ``gh secret set``.
-8. **Trigger application deployment**. Calls ``gh workflow run production.yml``, so the app deploys without a second manual click.
-9. **Report failure**. If any step fails, the workflow writes a notice to the Summary and changes nothing. It does not destroy, delete or import resources.
-10. **Summary**. Writes the chatbot URL and admin panel URL to the workflow Summary.
+The one job runs only when a person starts the workflow. The person selects ``environment`` (``test``, the on-demand stack, or ``production``; both live in the same AWS account) and ``action`` (``plan`` or ``apply``; the default is ``plan``). The job runs in the GitHub Environment with the same name as ``environment``. Required reviewers on that Environment must approve the run before it starts. Steps:
+
+1. **Check required secrets**. Runs before the job touches AWS. Production runs only from ``main``.
+2. **AWS credentials**. Signs in to the one account, ``TF_AWS_ACCOUNT_ID``, as the role of the environment (``<PREFIX>-terraform-apply-production`` or ``<PREFIX>-terraform-apply-test``) through GitHub OIDC, and refuses credentials from any other account. The workflow uses no long-lived keys.
+3. **State bucket**. Finds ``{PROJECT_PREFIX}-tfstate-{ACCOUNT_ID}`` in that account. Creates it on a first apply.
+4. **Terraform init**. Points to the state file of the selected environment. A second run on the same environment waits for the first (concurrency group ``terraform-<environment>``); a run started outside this workflow stops with a lock error.
+5. **ACM certificate** (apply with a custom domain only). Targeted apply, so the validation CNAME can be printed before the full apply blocks waiting for DNS. It runs before the plan in step 6 and is not part of it; it touches only the certificate.
+6. **Plan**. Reads ``environments/{environment}.tfvars`` and prints the plan. With ``action = plan`` the job stops here.
+7. **Check the plan for deletions** (apply only). If the plan deletes or replaces any resource, the run stops unless ``allow_destroy`` was ticked.
+8. **Apply**. Applies the plan saved in step 6.
+9. **Write deployment secrets** (production only, only when the ``write_deploy_secrets`` input is ticked). Uses ``GH_PAT`` to write the names ``production.yml`` reads (``AWS_PROD_ROLE_NAME``, ``AWS_S3_PROD_BUCKET_NAME_FRONTEND``, etc.) with ``gh secret set``. It never writes the plain ``AWS_*`` names ``staging.yml`` reads. The workflow does not start an application deploy.
+
+   **Before ticking it**, write down the values production deploys use today (account ID, role, frontend bucket, CloudFront distribution, EB application and environment; read them from the AWS console, since GitHub never shows a secret's value once set). Overwriting the ``AWS_PROD_*`` secrets is the cutover, and those notes are the only way back.
+10. **Report failure**. If any step fails, the workflow writes a notice to the Summary and changes nothing. It does not destroy, delete or import resources.
+11. **Summary**. Writes the chatbot URL and admin panel URL to the workflow Summary.
+
+``destroy-infrastructure.yml`` (manual trigger only)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Deletes one environment. A first job checks the typed values before the workflow signs in to AWS; the second runs in the GitHub Environment with the same name, so required reviewers must approve it.
+
+- **test**: the person types ``test``. Nothing else is asked and **nothing is backed up**: the test stack's data bucket and database are deleted for good.
+- **production**: the person types ``production``, ``destroy production`` and ``destroy data``, ticks ``allow_production``, and runs it from ``main``. The job first copies the data bucket to ``<state bucket>/<prefix>/production/backups/<UTC time>/data/`` and compares object count and total size, stopping on a mismatch before changing anything. Then it turns off RDS deletion protection and waits for that to apply, empties the buckets and runs ``terraform destroy``. If the run fails after it turned deletion protection off, a last step turns it back on. The database leaves a final snapshot. The run summary names the backup and the snapshot.
+
+It does not delete the Terraform state bucket. The GitHub OIDC provider is never deleted.
 
 ``production.yml`` (triggers on push to ``main`` or ``workflow_dispatch``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -154,9 +169,9 @@ After infrastructure is provisioned, GitHub Actions assumes an IAM role via OIDC
 The trust policy on the GitHub Actions IAM role restricts assumption to:
 
 - OIDC issuer: ``token.actions.githubusercontent.com``
-- Subject: ``repo:{github_org}/{github_repo}:*`` (scoped to the exact fork)
+- Subject, exactly (no wildcard): ``repo:{github_org}/{github_repo}:ref:refs/heads/main`` for production (``production.yml`` on ``main``), ``repo:{github_org}/{github_repo}:environment:test`` for the test stack; each also in the immutable-ID form ``repo:{org}@{org_id}/{repo}@{repo_id}:...``. A workflow a pull request adds cannot assume it.
 
-The long-lived ``AWS_ACCESS_KEY_ID`` / ``AWS_SECRET_ACCESS_KEY`` are only used by ``deploy-infrastructure.yml`` during the bootstrapping step. Once the IAM role and OIDC provider exist, the production deploy workflow uses ``role-to-assume`` with no stored keys.
+``deploy-infrastructure.yml`` and ``destroy-infrastructure.yml`` also sign in through OIDC, with an apply role per environment that a person creates one time from the policies in ``infra/terraform/bootstrap/iam/``: ``<PREFIX>-terraform-apply-production`` and ``<PREFIX>-terraform-apply-test``, both in the same AWS account (``TF_AWS_ACCOUNT_ID``). Each role carries five customer managed policies, ``<PREFIX>-terraform-apply-<environment>-permissions``, ``-abac``, ``-guardrails``, ``-secrets`` and ``-edge``, one per file ``apply-<environment>-<part>.json`` (one policy would exceed IAM's 6144 characters). The same account also holds the hand-built live deployment and other lab projects. Each has a permissions boundary for the roles its stack creates. Each is allowed only its own ``<PREFIX>-<environment>-*`` names and ``Environment``/``Project`` tags (which keeps other projects out), and explicitly denied the other environment's names, tags and state key, the hand-built live resources, and any change to the GitHub OIDC provider. The test role and the test stack's roles are also denied ``ses:Send*``: the test stack sends no real email. See ``infra/terraform/README.md``, "One account, two roles". No workflow uses long-lived AWS keys.
 
 
 Application stack
@@ -174,7 +189,132 @@ Application stack
 
 **nginx sets ``X-Forwarded-Proto: https`` unconditionally** (hardcoded, not proxied from the incoming header). This tells Django's ``SECURE_PROXY_SSL_HEADER`` check that the connection is HTTPS even though CloudFront → EB traffic travels over plain HTTP on the AWS backbone.
 
-**Database connection pooling is disabled (``CONN_MAX_AGE = 0``).** Django's async (ASGI) stack with MySQL is thread-sensitive: all ORM calls are serialized through a single shared thread per worker. Reusing connections across requests causes state corruption under concurrent load. See the comment in ``api/generic_chatbot/settings.py`` for details.
+**Database connection pooling is disabled (``CONN_MAX_AGE = 0``).** Django's async (ASGI) stack with MySQL is thread-sensitive: all ORM calls are serialized through a single shared thread per worker. Reusing connections across requests causes state corruption under concurrent load. See the comment in ``api/chatbotlab/settings.py`` for details.
+
+
+Environment variables
+---------------------
+
+Terraform sets the application's environment variables on the Elastic Beanstalk environment (``infra/terraform/elasticbeanstalk.tf``). ``api/env_vars.txt`` lists every variable the application reads; a test keeps the list in step with the code, and ``infra/terraform/tests/env_parity.tftest.hcl`` fails if production leaves one out without a reason.
+
+.. list-table:: Set by Terraform
+   :header-rows: 1
+   :widths: 30 35 35
+
+   * - Variable
+     - Production value
+     - Notes
+   * - ``DEBUG``
+     - ``False``
+     -
+   * - ``BACKEND_ENVIRONMENT``
+     - ``production`` (``test`` on the test stack)
+     -
+   * - ``APP_SECRET_ID``
+     - ``<prefix>-production/app``
+     - The name of the application secret, not a value (see `Secrets`_)
+   * - ``ALLOWED_HOSTS``
+     - ``*``
+     -
+   * - ``CORS_ALLOWED_ORIGINS``, ``CSRF_TRUSTED_ORIGINS``
+     - ``https://bot.wwbp.org,https://*.cloudfront.net``
+     - Also ``https://<domain_name>`` when set
+   * - ``SITE_URL``
+     - ``https://bot.wwbp.org``
+     - ``site_url`` in ``environments/production.tfvars``; links in emails
+   * - ``EMAIL_BACKEND``
+     - ``chatbot.email_backend.SESBackend``
+     - Test stack: ``django.core.mail.backends.console.EmailBackend`` (the log), and nothing else
+   * - ``DEFAULT_FROM_EMAIL``
+     - ``ChatbotLab <no-reply@bot.wwbp.org>``
+     - The instance role may send as this address only
+   * - ``DATABASE_HOST``, ``DATABASE_PORT``, ``DATABASE_NAME``
+     - the Terraform RDS instance
+     -
+   * - ``DATABASE_SECRET_ID``
+     - ARN of ``rds!db-<id>``
+     - The secret RDS keeps the master user in; the application reads ``DATABASE_USER`` and ``DATABASE_PASSWORD`` from it
+   * - ``CONN_MAX_AGE``
+     - ``0``
+     - See gotcha 7
+   * - ``REDIS_URL``
+     - the Terraform ElastiCache, ``rediss://``
+     -
+   * - ``AWS_BUCKET_NAME``
+     - the Terraform data bucket
+     - Uploads and avatars
+   * - ``AWS_REGION``
+     - ``aws_region``
+     -
+   * - ``GUNICORN_WORKERS``
+     - ``4``
+     - Async workers, two per vCPU of a ``t3.small``. Database connections follow concurrent requests, not workers (``CONN_MAX_AGE = 0``)
+   * - ``MOCK_LLM``
+     - ``false``
+     - Load-test switch, pinned off
+   * - ``DJANGO_SUPERUSER_USERNAME``, ``_EMAIL``, ``_PASSWORD``
+     - not set
+     - Test stack only: ``admin``, ``admin@example.com``, ``admin_panel_password``. ``api/entrypoint.sh`` tries to create this user on every boot while the password is set
+
+**Read by the application, not set on purpose** (the reasons are in ``api/env_vars.txt``): ``AWS_ACCESS_KEY_ID`` and ``AWS_SECRET_ACCESS_KEY`` (the instance role gives AWS access; static keys would override it), ``MOCK_LLM_P50_MS``, ``MOCK_MODERATION_P50_MS`` and ``MOCK_LLM_REPLY`` (only with ``MOCK_LLM`` on), ``DJANGO_SUPERUSER_*`` (production creates no account at boot; its copied database has the real admins; run ``manage.py createsuperuser`` once if ever needed), ``CHATBOT_AVATAR_PROMPT`` and ``CHATBOT_CONTROL_IMAGE`` (live production does not set them either), ``FRONTEND_URL``, ``MODERATION_VALUES_FOR_BLOCKED``, ``DJANGO_SETTINGS_MODULE``; and the secrets, ``SECRET_KEY``, ``OPENAI_API_KEY``, ``ANTHROPIC_API_KEY``, ``SURVEY_INGEST_TOKEN``, ``DATABASE_USER`` and ``DATABASE_PASSWORD``, which come from Secrets Manager (`Secrets`_).
+
+**Set on the hand-built environments, dropped on purpose** because no code reads them: ``BASE_URL`` (``SITE_URL`` replaced it), ``CORS_ALLOW_CREDENTIALS``, ``REACT_APP_API_URL`` (the front end reads ``VITE_API_URL`` at build time). Terraform no longer sets ``DATABASE_ENGINE`` for the same reason.
+
+
+Secrets
+-------
+
+No secret value is in Terraform state, the plan, a workflow or the Elastic Beanstalk configuration. The environment gets only the secrets' names, and ``api/chatbotlab/aws_secrets.py`` reads the values once per process at start, with the instance role:
+
+- ``APP_SECRET_ID`` names ``<prefix>-<environment>/app``, one JSON object with ``SECRET_KEY`` (required) and, when used, ``OPENAI_API_KEY``, ``ANTHROPIC_API_KEY`` and ``SURVEY_INGEST_TOKEN``. Any other key stops the app (a typo would otherwise switch a provider off silently).
+- ``DATABASE_SECRET_ID`` names the secret RDS keeps the master user in (``manage_master_user_password`` in ``rds.tf``). RDS rotates it every 7 days and the old password stops working at once; the app's MySQL backend (``api/chatbotlab/db/base.py``) reads the secret again when a connection is refused with error 1045.
+
+When a name is set, its secret is required: a missing secret or value, or no permission, stops the app at start (the deploy then fails its health check). Without the names (local development, CI, and the hand-built live environment until the cutover) the same variables are read from the environment.
+
+**Who can do what.** An administrator creates and fills ``<prefix>-<environment>/app``. The Terraform apply roles may only describe it, and are explicitly denied every call that writes, restores, deletes or reads a value (``bootstrap/iam/apply-*-guardrails.json``, ``DenySecretValueCalls``): ``CreateSecret`` and ``UpdateSecret`` take a value, so a workflow allowed them could replace ``SECRET_KEY`` and forge staff sessions. They may let RDS create and tag ``rds!db-*`` only through RDS (``aws:ViaAWSService``) and only for their own database (the ``aws:rds:primaryDBInstanceArn`` tag). This does not make the values unreachable from CI: an approved apply can still give the stack's own roles read access within the boundary, the same power as deploying application code that reads the secret. What it rules out is CI changing, replacing or destroying a value. The instance role may read ``<prefix>-<environment>/*`` and its own database's RDS secret, nothing else (``iam.tf``). The permissions boundary allows no more: ``rds!db-*`` names say nothing about their owner, so the boundary allows them only when the ``aws:rds:primaryDBInstanceArn`` tag names this environment's database. That keeps out the other environment's database and other projects' databases in the shared account. **On the first test apply**, confirm RDS set that tag: ``aws secretsmanager describe-secret --secret-id <DATABASE_SECRET_ID> --query Tags``. If it is missing, the app cannot read its password and fails at start, which is safe and visible. The secret is not part of the stack, so Destroy Infrastructure leaves it, and the test stack keeps its keys between rehearsals.
+
+**The test stack uses its own keys**: ``<prefix>-test/app`` holds its own ``SECRET_KEY`` and LLM keys scoped to it (a separate project or key with a low spending limit), never production's.
+
+Create and fill the secret (once per environment, before its first apply; the plan fails until it exists). As an administrator, in bash, write the values to a file only you can read, outside the repository, so they never appear on a command line or in shell history. Generate a new ``SECRET_KEY`` with ``python3 -c 'import secrets; print(secrets.token_urlsafe(50))'`` (production's comes from the live environment instead: runbook, step 2)::
+
+    umask 077
+    cat > ~/app-secret.json    # paste the JSON below with real values, then Ctrl-D
+    {"SECRET_KEY": "...", "OPENAI_API_KEY": "...", "ANTHROPIC_API_KEY": "...", "SURVEY_INGEST_TOKEN": "..."}
+
+    aws secretsmanager create-secret --name "<prefix>-<environment>/app" \
+      --description "ChatbotLab application secrets (JSON)" \
+      --tags Key=Project,Value=<prefix> Key=Environment,Value=<environment> \
+      --secret-string file://$HOME/app-secret.json
+    rm ~/app-secret.json
+
+Leave out the keys a deployment does not use (no ``SURVEY_INGEST_TOKEN`` means the survey endpoint refuses everything).
+
+Rotate a key (or change any value): rewrite the JSON without printing it, then restart the app so every process reads it again::
+
+    read -rs NEW_VALUE && export NEW_VALUE    # type the new key, Enter
+    aws secretsmanager get-secret-value --secret-id "<prefix>-<environment>/app" \
+        --query SecretString --output text \
+      | jq -c '.OPENAI_API_KEY = env.NEW_VALUE' \
+      | aws secretsmanager put-secret-value --secret-id "<prefix>-<environment>/app" \
+          --secret-string file:///dev/stdin
+    unset NEW_VALUE
+    aws elasticbeanstalk restart-app-server --environment-name <prefix>-<environment>-env
+
+Until the cutover, ``<prefix>-production/app`` holds the **same** keys as the hand-built live environment (copied in runbook step 2). Rotate a production key only after the cutover, or change it in both places together: the secret and the live environment's setting. A new ``SURVEY_INGEST_TOKEN`` also needs the new value in every Qualtrics Web Service element that sends it (``docs/survey-integration/qualtrics.rst``), or survey answers are refused. A new ``SECRET_KEY`` signs everyone out and invalidates reset links. The database password needs nothing: ``aws rds modify-db-instance --db-instance-identifier <prefix>-<environment>-database --rotate-master-user-password --apply-immediately`` rotates it now, and the app follows.
+
+Before this change, Terraform state held the database password, a generated ``SECRET_KEY`` and the API keys, and the versioned state bucket keeps the old versions. After the first apply with this change:
+
+1. Rotate the OpenAI, Anthropic and survey keys that were passed as variables, after the cutover (see above). The database password is replaced by RDS, and production's ``SECRET_KEY`` comes from the live environment (runbook, step 2).
+2. Delete the noncurrent versions of that environment's state file that predate the apply. Wait until the new state has been applied cleanly at least once, because the old versions are your rollback points. Only the state key is touched, never ``<prefix>/production/backups/``. Do not add a lifecycle rule to the bucket: the production backups live in it too.
+
+   ::
+
+       BUCKET=<prefix>-tfstate-<account id>; KEY=<prefix>/<environment>/terraform.tfstate
+       BEFORE=2026-12-01T00:00:00Z   # the time of the first apply with Secrets Manager
+       aws s3api list-object-versions --bucket "$BUCKET" --prefix "$KEY" --output json \
+         | jq -r --arg k "$KEY" --arg t "$BEFORE" \
+             '.Versions[] | select(.Key == $k and (.IsLatest | not) and .LastModified < $t) | .VersionId' \
+         | while read -r id; do aws s3api delete-object --bucket "$BUCKET" --key "$KEY" --version-id "$id"; done
 
 
 Security configuration
@@ -222,14 +362,14 @@ Security configuration
 Known gotchas
 -------------
 
-1. RDS automated backups are disabled by default
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+1. RDS automated backups depend on the environment
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``backup_retention_period = 0`` in ``infra/terraform/rds.tf``. This was intentional: some AWS free-tier and newly created accounts reject RDS instances with ``backup_retention_period > 0`` during certain multi-AZ or instance class combinations, causing ``terraform apply`` to fail. With retention at 0, deployment works on any account type.
+``backup_retention_period`` is ``7`` days for production (``environments/production.tfvars``; ``variables.tf`` refuses fewer) and ``1`` day for the test stack. AWS takes a daily snapshot and keeps the transaction logs for that period, so you can restore the database to a point in time in that period.
 
-**What you lose:** point-in-time recovery. If the database is corrupted or data is accidentally deleted, you cannot restore to a previous state.
+Production also has ``deletion_protection`` and takes a final snapshot when the database is deleted. The test stack has neither, and its buckets may be force-destroyed.
 
-**To enable backups:** change ``backup_retention_period`` to ``7`` (or higher) in ``rds.tf`` and re-run the Deploy Infrastructure workflow. AWS will begin taking daily snapshots retained for that many days. Note that backup storage incurs a small additional cost.
+**To keep backups longer:** change the number in ``environments/production.tfvars`` in a pull request and apply it with the Deploy Infrastructure workflow. Backup storage has a small cost.
 
 2. CloudFront ``custom_error_response`` blocks are global
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -261,7 +401,7 @@ If ``terraform apply`` fails, the resources it already created stay in AWS and i
 
 Each AWS account can have exactly one OIDC provider for ``token.actions.githubusercontent.com``. If your account already has one (from another project), Terraform's attempt to create a second one will fail.
 
-**Fix:** Set the GitHub secret ``CREATE_GITHUB_OIDC_PROVIDER`` to ``false``. The workflow passes this to ``TF_VAR_create_github_oidc_provider``, which skips the OIDC provider resource and instead imports the existing one.
+**Fix:** The workflows always pass ``TF_VAR_create_github_oidc_provider=false``: Terraform refers to the existing provider and never owns it, so destroying a stack cannot delete it. Create the provider once, by hand, if the account has none (``infra/terraform/README.md``, "One-time setup", step 1). The Terraform roles cannot change it.
 
 To check whether your account already has a GitHub OIDC provider:
 
@@ -290,7 +430,7 @@ Django's async (ASGI) request handling uses ``thread_sensitive=True`` for databa
 
 The GitHub Personal Access Token has an expiration date. When it expires, the Deploy Infrastructure workflow will fail at the "Write deployment secrets" step.
 
-**Fix:** generate a new token, update the ``GH_PAT`` secret in GitHub Settings, and re-run the workflow.
+**Fix:** generate a new token, update the ``GH_PAT`` secret of the ``production`` GitHub Environment (an Environment secret, not a repository secret), and re-run the workflow.
 
 **Note:** expiry only affects re-running the infra workflow. Day-to-day application deploys (push to ``main``) use the OIDC IAM role and are not affected by GH_PAT expiry.
 

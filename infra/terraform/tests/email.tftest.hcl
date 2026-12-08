@@ -2,6 +2,9 @@
 # Staff invites and password resets are sent through Amazon SES by the
 # instance role (api/chatbot/email_backend.py). These cases check that a
 # Terraform-built stack gets the settings and the permission, and no more.
+# Production sends through SES as no-reply@bot.wwbp.org unless told otherwise;
+# the test stack only ever prints emails to its log, so a rehearsal cannot
+# write to real participants.
 
 mock_provider "aws" {
   mock_data "aws_iam_policy_document" {
@@ -27,8 +30,7 @@ mock_provider "random" {}
 
 variables {
   project_name         = "chatbotlab"
-  environment          = "staging"
-  db_password          = "test-password-not-real"
+  environment          = "production"
   admin_panel_password = "test-password-not-real"
 }
 
@@ -38,7 +40,7 @@ run "email_settings_reach_the_application" {
   variables {
     site_url           = "https://dev.example.org"
     email_backend      = "chatbot.email_backend.SESBackend"
-    default_from_email = "ChatbotLab (staging) <no-reply@example.org>"
+    default_from_email = "ChatbotLab (test) <no-reply@example.org>"
   }
 
   assert {
@@ -48,7 +50,7 @@ run "email_settings_reach_the_application" {
       })) == tomap({
       SITE_URL           = "https://dev.example.org"
       EMAIL_BACKEND      = "chatbot.email_backend.SESBackend"
-      DEFAULT_FROM_EMAIL = "ChatbotLab (staging) <no-reply@example.org>"
+      DEFAULT_FROM_EMAIL = "ChatbotLab (test) <no-reply@example.org>"
     })
     error_message = "SITE_URL, EMAIL_BACKEND and DEFAULT_FROM_EMAIL must be set on the EB environment from the variables."
   }
@@ -68,11 +70,11 @@ run "instance_role_may_send_from_the_configured_address_only" {
 
   variables {
     email_backend      = "chatbot.email_backend.SESBackend"
-    default_from_email = "ChatbotLab (staging) <no-reply@example.org>"
+    default_from_email = "ChatbotLab (test) <no-reply@example.org>"
   }
 
   assert {
-    condition     = length(aws_iam_role_policy.eb_instance_send_email) == 1 && aws_iam_role_policy.eb_instance_send_email[0].role == "chatbotlab-staging-eb-instance-role"
+    condition     = length(aws_iam_role_policy.eb_instance_send_email) == 1 && aws_iam_role_policy.eb_instance_send_email[0].role == "chatbotlab-production-eb-instance-role"
     error_message = "The SES policy must be attached to the EB instance role."
   }
 
@@ -125,7 +127,8 @@ run "site_url_follows_the_custom_domain" {
   command = plan
 
   variables {
-    domain_name = "chat.example.org"
+    domain_name   = "chat.example.org"
+    dns_zone_name = "example.org"
   }
 
   assert {
@@ -134,28 +137,70 @@ run "site_url_follows_the_custom_domain" {
   }
 }
 
-run "no_email_by_default" {
+run "production_sends_through_ses_by_default" {
   command = plan
-
-  assert {
-    condition     = length(aws_iam_role_policy.eb_instance_send_email) == 0
-    error_message = "With no sender configured the instance role must get no SES permission."
-  }
 
   assert {
     condition = tomap(nonsensitive({
       for s in aws_elastic_beanstalk_environment.chatbot_api.setting :
-      s.name => s.value if contains(["SITE_URL", "EMAIL_BACKEND", "DEFAULT_FROM_EMAIL"], s.name)
-    })) == tomap({})
-    error_message = "With nothing configured, no email setting may be sent: a stack whose EMAIL_BACKEND was set by hand must not be reset, and the application defaults to the console backend on its own."
+      s.name => s.value if contains(["EMAIL_BACKEND", "DEFAULT_FROM_EMAIL"], s.name)
+      })) == tomap({
+      EMAIL_BACKEND      = "chatbot.email_backend.SESBackend"
+      DEFAULT_FROM_EMAIL = "ChatbotLab <no-reply@bot.wwbp.org>"
+    })
+    error_message = "With no email variables, production must send through SES as ChatbotLab <no-reply@bot.wwbp.org>: no workflow passes the variables, and a stack that only logs its emails loses every invite."
+  }
+
+  assert {
+    condition = (
+      length(aws_iam_role_policy.eb_instance_send_email) == 1 &&
+      jsondecode(aws_iam_role_policy.eb_instance_send_email[0].policy).Statement[0].Condition.StringEquals["ses:FromAddress"] == "no-reply@bot.wwbp.org" &&
+      toset(jsondecode(aws_iam_role_policy.eb_instance_send_email[0].policy).Statement[0].Resource) == toset([
+        "arn:aws:ses:us-east-1:123456789012:identity/no-reply@bot.wwbp.org",
+        "arn:aws:ses:us-east-1:123456789012:identity/bot.wwbp.org",
+      ])
+    )
+    error_message = "Production's instance role must be allowed to send as no-reply@bot.wwbp.org through the bot.wwbp.org identity, and nothing else."
   }
 }
 
-run "ses_backend_needs_a_sender" {
+run "test_stack_prints_emails_to_its_log" {
   command = plan
 
   variables {
-    email_backend = "chatbot.email_backend.SESBackend"
+    environment = "test"
+  }
+
+  assert {
+    condition     = nonsensitive(one([for s in aws_elastic_beanstalk_environment.chatbot_api.setting : s.value if s.name == "EMAIL_BACKEND"])) == "django.core.mail.backends.console.EmailBackend"
+    error_message = "The test stack must set the console backend explicitly, so a backend set by hand cannot send to real people."
+  }
+
+  assert {
+    condition     = length(aws_iam_role_policy.eb_instance_send_email) == 0
+    error_message = "The test stack's instance role must not be allowed to send email."
+  }
+}
+
+run "test_stack_refuses_ses" {
+  command = plan
+
+  variables {
+    environment        = "test"
+    email_backend      = "chatbot.email_backend.SESBackend"
+    default_from_email = "no-reply@example.org"
+  }
+
+  expect_failures = [var.email_backend]
+}
+
+# Any real backend is refused on the test stack, not only SES.
+run "test_stack_refuses_smtp" {
+  command = plan
+
+  variables {
+    environment   = "test"
+    email_backend = "django.core.mail.backends.smtp.EmailBackend"
   }
 
   expect_failures = [var.email_backend]
@@ -196,7 +241,7 @@ run "a_sender_that_is_not_an_address_is_rejected" {
 
   variables {
     email_backend      = "chatbot.email_backend.SESBackend"
-    default_from_email = "ChatbotLab staging"
+    default_from_email = "ChatbotLab test"
   }
 
   expect_failures = [var.default_from_email]
@@ -208,6 +253,7 @@ run "a_sender_without_the_ses_backend_grants_nothing" {
   command = plan
 
   variables {
+    email_backend      = "django.core.mail.backends.console.EmailBackend"
     default_from_email = "ChatbotLab <no-reply@example.org>"
   }
 

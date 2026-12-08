@@ -7,15 +7,34 @@ name: Destroy Infrastructure
 # │  Export any data you need from the admin panel BEFORE running this.     │
 # └─────────────────────────────────────────────────────────────────────────┘
 #
-# Required secrets (same ones used to deploy):
-#   AWS_ACCESS_KEY_ID        — IAM user access key
-#   AWS_SECRET_ACCESS_KEY    — IAM user secret key
-#   TF_PROJECT_PREFIX        — Name prefix for every AWS resource (must match
-#                              var.project_name in infra/terraform)
+# Manual only.
 #
-# Note: if you deleted the IAM user after your initial deployment (as the
-# setup guide suggests), you will need to recreate it and add AdministratorAccess
-# before running this workflow.
+# test (the on-demand stack): type "test" and get the run approved in the
+#   test GitHub Environment. Nothing else is asked, and NOTHING IS BACKED UP:
+#   its data bucket and database are deleted for good. It holds no study data
+#   (a rehearsal's restored copy is made by hand, outside its state; delete
+#   that by hand too).
+#
+#   The test stack shares its AWS account with production, the hand-built
+#   live deployment and other lab projects. Only the test role signs in for
+#   a test run, and that role is denied everything named or tagged
+#   production, the live resources, and other projects (it is allowed only
+#   <prefix>-test-* names and Environment=test tags). Buckets are emptied
+#   only under <prefix>-test-.
+#
+# production: type "production", "destroy production" and "destroy data",
+#   tick allow_production, run from main, and get the run approved in the
+#   production GitHub Environment. Before deleting anything it backs up the
+#   data bucket into the state bucket (verified by object count and total
+#   size), and the database leaves a final snapshot; the summary names both.
+#
+# A wrong or mistyped value stops the run before it signs in to AWS.
+#
+# Secrets: the same ones the apply job of Deploy Infrastructure uses
+# (TF_AWS_ACCOUNT_ID, TF_PROJECT_PREFIX, ADMIN_PANEL_PASSWORD, …). The
+# <prefix>-<environment>/app secret is not destroyed: the apply role may not
+# delete it, and the next stack reuses it.
+# AWS access is by GitHub OIDC; there are no stored AWS keys.
 
 on:
   workflow_dispatch:
@@ -23,51 +42,83 @@ on:
       # Typed, not chosen from a list, and with no default: a list would
       # preselect its first entry.
       environment:
-        description: 'Environment to destroy: type "staging" or "production"'
+        description: 'Environment to destroy: type "test" or "production"'
         required: true
         type: string
       confirm_destroy:
-        description: 'Type "destroy" to confirm you want to delete all infrastructure'
-        required: true
+        description: 'Production only: type "destroy production"'
+        required: false
         type: string
       confirm_data_loss:
-        description: 'Type "destroy data" to confirm all conversation data will be permanently deleted'
-        required: true
+        description: 'Production only: type "destroy data" to confirm all conversation data will be permanently deleted'
+        required: false
         type: string
+      allow_production:
+        description: 'Required to destroy production. Leave unticked for test.'
+        required: false
+        default: false
+        type: boolean
 
-permissions:
-  id-token: write
-  contents: read
+permissions: {}
 
 jobs:
-  destroy:
-    name: Destroy all AWS infrastructure
+  # Checked in a job of its own, before the job that names a GitHub
+  # Environment: GitHub creates an Environment for any name a job gives it,
+  # and a newly created one has no reviewers.
+  validate:
+    name: Check what was typed
     runs-on: ubuntu-latest
-
     steps:
-      # ── 1. Validate confirmations before touching anything ────────────────────
       - name: Validate confirmations
         env:
-          ENVIRONMENT:     ${{ inputs.environment }}
-          CONFIRM_DESTROY: ${{ inputs.confirm_destroy }}
-          CONFIRM_DATA:    ${{ inputs.confirm_data_loss }}
+          ENVIRONMENT:      ${{ inputs.environment }}
+          CONFIRM_DESTROY:  ${{ inputs.confirm_destroy }}
+          CONFIRM_DATA:     ${{ inputs.confirm_data_loss }}
+          ALLOW_PRODUCTION: ${{ inputs.allow_production }}
         run: |
           fail=0
-          if [[ "$ENVIRONMENT" != "staging" && "$ENVIRONMENT" != "production" ]]; then
-            echo "::error::Environment must be exactly 'staging' or 'production'. Got: '$ENVIRONMENT'"
+          if [[ "$ENVIRONMENT" != "test" && "$ENVIRONMENT" != "production" ]]; then
+            echo "::error::Environment must be exactly 'test' or 'production'. Got: '$ENVIRONMENT'"
             fail=1
           fi
-          if [[ "$CONFIRM_DESTROY" != "destroy" ]]; then
-            echo "::error::First field must be exactly 'destroy'. Got: '$CONFIRM_DESTROY'"
+          # Production: every confirmation, and only from main.
+          if [[ "$ENVIRONMENT" == "production" && "$CONFIRM_DESTROY" != "destroy production" ]]; then
+            echo "::error::The confirmation must be exactly 'destroy production'. Got: '$CONFIRM_DESTROY'"
             fail=1
           fi
-          if [[ "$CONFIRM_DATA" != "destroy data" ]]; then
-            echo "::error::Second field must be exactly 'destroy data'. Got: '$CONFIRM_DATA'"
+          if [[ "$ENVIRONMENT" == "production" && "$CONFIRM_DATA" != "destroy data" ]]; then
+            echo "::error::The data confirmation must be exactly 'destroy data'. Got: '$CONFIRM_DATA'"
             fail=1
           fi
-          [[ $fail -eq 1 ]] && exit 1
-          echo "Confirmations accepted."
+          if [[ "$ENVIRONMENT" == "production" && "$ALLOW_PRODUCTION" != "true" ]]; then
+            echo "::error::Refusing to destroy production: allow_production is not ticked."
+            fail=1
+          fi
+          if [[ "$ENVIRONMENT" == "production" && "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "::error::Production is destroyed only from main; this run is on $GITHUB_REF."
+            fail=1
+          fi
+          if [[ $fail -eq 1 ]]; then exit 1; fi
+          if [[ "$ENVIRONMENT" == "test" ]]; then
+            echo "::warning::Destroying the test stack. Its data bucket and database are NOT backed up."
+          fi
+          echo "Confirmations accepted for '$ENVIRONMENT'."
 
+  destroy:
+    name: Destroy ${{ inputs.environment }}
+    needs: validate
+    runs-on: ubuntu-latest
+    # Reviewers required by this Environment must approve before the job
+    # starts. Same concurrency group as the apply job, so the two never overlap.
+    environment: ${{ inputs.environment }}
+    concurrency:
+      group: terraform-${{ inputs.environment }}
+      cancel-in-progress: false
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
       # ── 2. Checkout ───────────────────────────────────────────────────────────
       - name: Checkout
         uses: actions/checkout@v7
@@ -79,13 +130,42 @@ jobs:
           terraform_version: '~1.11'
           terraform_wrapper: false
 
-      # ── 4. AWS credentials ────────────────────────────────────────────────────
+      # ── 4. AWS credentials (short-lived, GitHub OIDC) ─────────────────────────
+      # The same role choice as Deploy Infrastructure: one account, one role
+      # per environment, and credentials from any other account are refused.
+      - name: Choose the AWS account
+        id: aws
+        env:
+          ENVIRONMENT:       ${{ inputs.environment }}
+          TF_AWS_ACCOUNT_ID: ${{ secrets.TF_AWS_ACCOUNT_ID }}
+          TF_PROJECT_PREFIX: ${{ secrets.TF_PROJECT_PREFIX }}
+        run: |
+          # One account holds both environments. The role keeps them apart:
+          # each is denied the other's names, tags and state key.
+          case "$ENVIRONMENT" in
+            production) ROLE="${TF_PROJECT_PREFIX}-terraform-apply-production" ;;
+            test)       ROLE="${TF_PROJECT_PREFIX}-terraform-apply-test" ;;
+            *)          echo "::error::Unknown environment '$ENVIRONMENT'"; exit 1 ;;
+          esac
+          if [[ ! "$TF_AWS_ACCOUNT_ID" =~ ^[0-9]{12}$ ]]; then
+            echo "::error::The repository secret TF_AWS_ACCOUNT_ID (12 digits) is not set."
+            exit 1
+          fi
+          {
+            echo "account=$TF_AWS_ACCOUNT_ID"
+            echo "role=arn:aws:iam::${TF_AWS_ACCOUNT_ID}:role/${ROLE}"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v6
         with:
-          aws-access-key-id:     ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          role-to-assume: ${{ steps.aws.outputs.role }}
+          # Deleting a stack (CloudFront, RDS with its final snapshot, Elastic
+          # Beanstalk) can outlast the default hour. At most the roles'
+          # max_session_duration (bootstrap/main.tf).
+          role-duration-seconds: 7200
           aws-region: us-east-1
+          allowed-account-ids: ${{ steps.aws.outputs.account }}
 
       # ── 5. Locate state bucket ────────────────────────────────────────────────
       - name: Locate Terraform state bucket
@@ -110,7 +190,7 @@ jobs:
           # Stop before anything is emptied if this environment has no state:
           # with nothing in state Terraform would destroy nothing, but the
           # bucket-emptying step below would still have deleted its files.
-          if ! aws s3api head-object --bucket "$BUCKET" --key "${TF_PROJECT_PREFIX}/${ENVIRONMENT}/terraform.tfstate" >/dev/null 2>&1; then
+          if ! aws s3api head-object --bucket "$BUCKET" --key "${TF_PROJECT_PREFIX}/${ENVIRONMENT}/terraform.tfstate" >/dev/null; then
             echo "::error::No Terraform state for '$ENVIRONMENT' in the state bucket — nothing here was built by Terraform under that name."
             exit 1
           fi
@@ -125,16 +205,108 @@ jobs:
         working-directory: infra/terraform
         env:
           ENVIRONMENT: ${{ inputs.environment }}
+          STATE_BUCKET: ${{ steps.state.outputs.bucket }}
+          PREFIX: ${{ steps.state.outputs.prefix }}
         run: |
           terraform init \
-            -backend-config="bucket=${{ steps.state.outputs.bucket }}" \
-            -backend-config="key=${{ steps.state.outputs.prefix }}/${ENVIRONMENT}/terraform.tfstate" \
+            -backend-config="bucket=${STATE_BUCKET}" \
+            -backend-config="key=${PREFIX}/${ENVIRONMENT}/terraform.tfstate" \
             -backend-config="region=us-east-1" \
             -backend-config="encrypt=true" \
             -reconfigure \
             -input=false
 
-      # ── 7. Empty S3 buckets ───────────────────────────────────────────────────
+      # Production keeps a final snapshot of the database (rds.tf); read its
+      # name now, while the state still has it, so the summary can name it.
+      - name: Read the RDS final snapshot name
+        id: snapshot
+        working-directory: infra/terraform
+        run: |
+          SNAPSHOT=$(terraform show -json | jq -r '[.values.root_module.resources[]? | select(.address == "aws_db_instance.main") | .values.final_snapshot_identifier // empty][0] // empty')
+          echo "name=$SNAPSHOT" >> "$GITHUB_OUTPUT"
+
+      # ── 7. Back up the data bucket (production only) ─────────────────────────
+      # The test stack is not backed up: it holds no study data.
+      # The data bucket holds participant uploads (avatars, voice audio).
+      # Copy it into the state bucket, which this workflow never deletes,
+      # under <prefix>/<environment>/backups/<UTC time>/data/, then compare
+      # object count and total size. A mismatch stops the run before anything
+      # is changed. Only current object versions are copied.
+      - name: Back up the data bucket
+        id: backup
+        if: inputs.environment == 'production'
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          PREFIX: ${{ steps.state.outputs.prefix }}
+          STATE_BUCKET: ${{ steps.state.outputs.bucket }}
+        run: |
+          DATA="${PREFIX}-${ENVIRONMENT}-data"
+          if ! err=$(aws s3api head-bucket --bucket "$DATA" 2>&1); then
+            if grep -q "(404)" <<<"$err"; then
+              echo "No data bucket $DATA — nothing to back up."
+              exit 0
+            fi
+            echo "$err"
+            exit 1
+          fi
+          totals() {
+            aws s3 ls --recursive "$1" \
+              | awk '$4 !~ /^uploads\// {o++; s+=$3} END {print o+0 " objects, " s+0 " bytes"}'
+          }
+          src=$(totals "s3://$DATA")
+          if [[ "$src" == "0 objects, 0 bytes" ]]; then
+            echo "Data bucket $DATA is empty — nothing to back up."
+            echo "summary=empty" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          BACKUP="s3://${STATE_BUCKET}/${PREFIX}/${ENVIRONMENT}/backups/$(date -u +%Y%m%dT%H%M%SZ)/data"
+          aws s3 sync "s3://$DATA" "$BACKUP/" --exclude 'uploads/*' --only-show-errors
+          dst=$(totals "$BACKUP/")
+          if [[ "$src" != "$dst" ]]; then
+            echo "::error::The backup does not match the data bucket (source: $src; backup: $dst). Nothing was changed: deletion protection, buckets and resources are as they were."
+            exit 1
+          fi
+          echo "Backed up $src to $BACKUP/"
+          {
+            echo "location=$BACKUP/"
+            echo "summary=$src"
+          } >> "$GITHUB_OUTPUT"
+
+      # ── 8. Disable RDS deletion protection ───────────────────────────────────
+      # Production sets deletion_protection = true (rds.tf), and someone may
+      # have switched it on elsewhere. terraform destroy would then fail on
+      # the database after the buckets had already been emptied, so turn it
+      # off before emptying them (and only after the backup succeeded), wait
+      # until the change is applied, and stop on any error other than "there
+      # is no such database". If anything later fails, the step after the
+      # destroy turns protection back on.
+      - name: Disable RDS deletion protection
+        id: rds
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          PREFIX: ${{ steps.state.outputs.prefix }}
+        run: |
+          RDS_ID="${PREFIX}-${ENVIRONMENT}-database"
+          if ! PROTECTED=$(aws rds describe-db-instances --db-instance-identifier "$RDS_ID" \
+                 --query 'DBInstances[0].DeletionProtection' --output text 2>&1); then
+            if grep -q "DBInstanceNotFound" <<<"$PROTECTED"; then
+              echo "No database $RDS_ID — nothing to unprotect."
+              exit 0
+            fi
+            echo "$PROTECTED"
+            exit 1
+          fi
+          if [[ "$PROTECTED" == "True" ]]; then
+            echo "Disabling deletion protection on $RDS_ID ..."
+            aws rds modify-db-instance --db-instance-identifier "$RDS_ID" \
+              --no-deletion-protection --apply-immediately >/dev/null
+            # Recorded first, so a failure from here on turns it back on.
+            echo "unprotected=true" >> "$GITHUB_OUTPUT"
+          fi
+          aws rds wait db-instance-available --db-instance-identifier "$RDS_ID"
+          echo "$RDS_ID is available, deletion protection off."
+
+      # ── 9. Empty S3 buckets ───────────────────────────────────────────────────
       # Terraform cannot delete a non-empty S3 bucket, so both the frontend and
       # data buckets have to be emptied first.
       #
@@ -192,29 +364,7 @@ jobs:
             empty_bucket "$b"
           done
 
-      # ── 8. Disable RDS deletion protection ───────────────────────────────────
-      # rds.tf sets deletion_protection = false, but guard against any manual
-      # change that may have enabled it — destroy would fail silently otherwise.
-      - name: Disable RDS deletion protection
-        env:
-          ENVIRONMENT: ${{ inputs.environment }}
-        run: |
-          RDS_ID="${{ steps.state.outputs.prefix }}-${ENVIRONMENT}-database"
-          STATUS=$(aws rds describe-db-instances \
-            --db-instance-identifier "$RDS_ID" \
-            --query 'DBInstances[0].DBInstanceStatus' --output text 2>/dev/null \
-            || echo "not-found")
-          if [[ "$STATUS" != "not-found" && -n "$STATUS" ]]; then
-            echo "Disabling deletion protection on $RDS_ID ..."
-            aws rds modify-db-instance \
-              --db-instance-identifier "$RDS_ID" \
-              --no-deletion-protection \
-              --apply-immediately 2>/dev/null || true
-          else
-            echo "RDS instance not found — skipping."
-          fi
-
-      # ── 9. Destroy all infrastructure ─────────────────────────────────────────
+      # ── 10. Destroy all infrastructure ─────────────────────────────────────────
       - name: Destroy infrastructure
         working-directory: infra/terraform
         env:
@@ -222,40 +372,74 @@ jobs:
           TF_VAR_environment:                 ${{ inputs.environment }}
           TF_VAR_github_org:                  ${{ github.repository_owner }}
           TF_VAR_github_repo:                 ${{ github.event.repository.name }}
-          TF_VAR_openai_api_key:              ${{ secrets.OPENAI_API_KEY }}
-          TF_VAR_anthropic_api_key:           ${{ secrets.ANTHROPIC_API_KEY }}
-          TF_VAR_db_password:                 ${{ secrets.DB_PASSWORD }}
           TF_VAR_admin_panel_password:        ${{ secrets.ADMIN_PANEL_PASSWORD }}
-          TF_VAR_domain_name:                 ${{ secrets.DOMAIN_NAME }}
-          TF_VAR_create_github_oidc_provider: ${{ secrets.CREATE_GITHUB_OIDC_PROVIDER || 'true' }}
+          TF_VAR_create_github_oidc_provider: false
+          ENVIRONMENT:                        ${{ inputs.environment }}
         run: |
-          terraform destroy -auto-approve -input=false
+          terraform destroy -auto-approve -input=false -var-file="environments/${ENVIRONMENT}.tfvars"
 
-      # ── 10. Summary ───────────────────────────────────────────────────────────
+      # ── 11. Put deletion protection back if the run failed after removing it
+      - name: Re-enable RDS deletion protection
+        if: failure() && steps.rds.outputs.unprotected == 'true'
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          PREFIX: ${{ steps.state.outputs.prefix }}
+        run: |
+          RDS_ID="${PREFIX}-${ENVIRONMENT}-database"
+          if aws rds modify-db-instance --db-instance-identifier "$RDS_ID" \
+               --deletion-protection --apply-immediately >/dev/null; then
+            msg="Deletion protection on $RDS_ID was turned back on."
+          else
+            msg="Could not turn deletion protection back on for $RDS_ID (the database may already be gone). Check it in the AWS console."
+            echo "::error::$msg"
+          fi
+          {
+            echo "## Destroy did not complete"
+            echo ""
+            echo "This run turned off RDS deletion protection and then failed. $msg"
+            echo "The data bucket backup, if this run made one, is in the state bucket under <prefix>/${ENVIRONMENT}/backups/."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # ── 12. Summary ───────────────────────────────────────────────────────────
       - name: Write summary
         if: success()
         env:
           ACCOUNT_ID: ${{ steps.state.outputs.account_id }}
+          PREFIX: ${{ steps.state.outputs.prefix }}
+          BACKUP: ${{ steps.backup.outputs.location }}
+          BACKUP_SUMMARY: ${{ steps.backup.outputs.summary }}
+          SNAPSHOT: ${{ steps.snapshot.outputs.name }}
+          ENVIRONMENT: ${{ inputs.environment }}
         run: |
           {
             echo "## Infrastructure destroyed"
             echo ""
             echo "All AWS resources have been deleted. AWS will stop billing for this deployment within the hour."
             echo ""
+            echo "### Kept"
+            if [[ "$ENVIRONMENT" == "test" ]]; then
+              echo "- Data bucket backup: none. The test stack is destroyed without a backup: its files and database are gone for good."
+            elif [[ -n "$BACKUP" ]]; then
+              echo "- Data bucket backup ($BACKUP_SUMMARY, count and size verified): \`$BACKUP\`"
+            else
+              echo "- Data bucket backup: none (${BACKUP_SUMMARY:-no data bucket})"
+            fi
+            if [[ -n "$SNAPSHOT" ]]; then
+              echo "- RDS final snapshot: \`$SNAPSHOT\` (restore it with \`aws rds restore-db-instance-from-db-snapshot\`)"
+            else
+              echo "- RDS final snapshot: none (the test stack is configured without one)"
+            fi
+            echo "- The Terraform state bucket \`${PREFIX}-tfstate-${ACCOUNT_ID}\`. It holds both environments' state files and, for production, the backups above."
+            echo "- The shared GitHub OIDC provider (kept: no Terraform stack owns it)."
+            echo ""
             echo "### What was deleted"
             echo "- Elastic Beanstalk application and environment (app servers)"
-            echo "- RDS MariaDB database and all conversation data"
+            echo "- RDS MySQL database"
             echo "- ElastiCache Redis cache"
             echo "- CloudFront distribution"
-            echo "- S3 frontend bucket and all React build files"
-            echo "- S3 data bucket and all uploaded files (avatars, voice audio)"
+            echo "- S3 frontend and data buckets"
             echo "- VPC, subnets, and security groups"
-            echo "- IAM roles and GitHub OIDC provider"
-            echo ""
-            echo "### What was NOT deleted"
-            echo "The Terraform state bucket (\`${{ steps.state.outputs.prefix }}-tfstate-${ACCOUNT_ID}\`) was left in place."
-            echo "It holds one state file per environment and costs less than \$0.01/month. Do not delete it"
-            echo "while the other environment exists."
+            echo "- IAM roles of this environment"
             echo ""
             echo "To redeploy in the future, run the **Deploy Infrastructure** workflow again."
           } >> "$GITHUB_STEP_SUMMARY"

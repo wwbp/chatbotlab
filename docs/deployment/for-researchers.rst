@@ -1,6 +1,13 @@
 Deplopyment Guide for Researchers
 =================================
 
+.. warning::
+   This guide is out of date. It describes the Deploy Infrastructure workflow
+   before it changed. The workflow no longer uses an IAM user with access keys
+   or the ``DOMAIN_NAME`` secret, and it does not start the first application
+   deploy. Until this guide is rewritten, use the section "Running Terraform
+   from GitHub Actions" in ``infra/terraform/README.md``.
+
 This guide walks you through deploying ChatbotLab to AWS so your participants can access the chatbot from any browser. No programming experience is required. The entire process takes about 30 minutes of your time (plus ~20 minutes of automated setup), and you only have to do it once.
 
 **What you get:** a private, fully functional chatbot system at a URL you can share with study participants, with an admin panel where you configure the chatbot's personality, system prompt, and behavior.
@@ -28,13 +35,10 @@ You will need to collect or create five things. Each section below tells you exa
      - ``AWS_SECRET_ACCESS_KEY``
    * - OpenAI API key
      - platform.openai.com
-     - ``OPENAI_API_KEY``
+     - ``OPENAI_API_KEY`` in the AWS secret (Step 5)
    * - Anthropic API key *(optional)*
      - console.anthropic.com
-     - ``ANTHROPIC_API_KEY``
-   * - Database password *(you choose)*
-     - Make one up
-     - ``DB_PASSWORD``
+     - ``ANTHROPIC_API_KEY`` in the AWS secret (Step 5)
    * - Admin panel password *(you choose)*
      - Make one up
      - ``ADMIN_PANEL_PASSWORD``
@@ -110,23 +114,22 @@ You need at least one of the following.
 
 **Anthropic (Claude models), optional:**
 
+New bots get Claude through Amazon Bedrock, so you only need this key for
+older bots that use an Anthropic-direct model.
+
 1. Go to `console.anthropic.com <https://console.anthropic.com>`_ and sign in or create an account
 2. Click **API Keys** in the left sidebar → **Create Key**
 3. Copy the key → ``ANTHROPIC_API_KEY``
 
 You only need one. If you set both, the chatbot can use either model.
 
-Step 5: Choose two passwords
------------------------------
+Step 5: Store your keys in AWS, and choose a password
+------------------------------------------------------
 
-These do not need to be retrieved from anywhere. You create them yourself.
-
-**Database password (``DB_PASSWORD``):**
-A password for the internal database. You will rarely need to type this. Rules: letters and numbers only (no special characters), at least 8 characters.
-Example: ``Research2024db``
+Your AI keys and Django's ``SECRET_KEY`` are not GitHub secrets. They go in one AWS Secrets Manager secret, ``<your prefix>-<environment>/app``, so they never appear in Terraform's records or in the workflow logs. Whoever administers your AWS account creates it once per environment, before the first deployment; the exact commands are under "Secrets" in the :doc:`technical-reference`. The test environment gets its own secret with its own keys. You do not choose a database password: AWS generates it and keeps it.
 
 **Admin panel password (``ADMIN_PANEL_PASSWORD``):**
-The password you will use to log into the chatbot configuration panel. Choose something you will remember.
+Only the on-demand **test** stack uses it: it creates an ``admin`` user with this password when it starts. Production creates no account at boot (see Step 10), so you may leave it unset in the ``production`` Environment.
 Example: ``MyStudyAdmin99``
 
 Step 6: Create a GitHub Personal Access Token
@@ -196,18 +199,9 @@ Add each of the following secrets one at a time:
    * - ``AWS_SECRET_ACCESS_KEY``
      - From Step 3
      - Yes
-   * - ``OPENAI_API_KEY``
-     - From Step 4
-     - At least one AI key
-   * - ``ANTHROPIC_API_KEY``
-     - From Step 4
-     - At least one AI key
-   * - ``DB_PASSWORD``
-     - Password you chose in Step 5
-     - Yes
    * - ``ADMIN_PANEL_PASSWORD``
      - Password you chose in Step 5
-     - Yes
+     - Test stack only
    * - ``GH_PAT``
      - From Step 6
      - Yes
@@ -217,24 +211,16 @@ Add each of the following secrets one at a time:
    * - ``DOMAIN_NAME``
      - Your domain (e.g. ``chatbot.mylab.org``)
      - No
-   * - ``CREATE_GITHUB_OIDC_PROVIDER``
-     - ``false``, only if your AWS account already connects to GitHub Actions
-     - No
 
 .. note::
 
-   **Only if your AWS account is not brand new.** An AWS account can hold a
-   single GitHub Actions identity provider, and some accounts already have one
-   from earlier work. If yours does, add ``CREATE_GITHUB_OIDC_PROVIDER`` set to
-   ``false`` — the deployment will then use the existing provider instead of
-   managing it, so tearing this deployment down later cannot remove something
-   your other projects depend on.
-
-   Check with::
+   **The GitHub Actions identity provider.** An AWS account holds a single
+   identity provider for GitHub Actions, and other projects in the account
+   may depend on it. The workflows never create, change or delete it; they
+   use the one that exists. If your account has none yet, create it once by
+   hand (``infra/terraform/README.md``, "One-time setup", step 1). Check with::
 
      aws iam list-open-id-connect-providers
-
-   An empty list means you can skip this secret entirely.
 
 .. important::
 
@@ -267,7 +253,7 @@ Step 9: Run the deployment
 
 The workflow takes approximately **20-25 minutes**. The database and cache take the longest to provision. Once infrastructure is ready, the application deploys automatically. You do not need to click anything else.
 
-**If you set a custom domain:** partway through, the workflow Summary will show a DNS record to add at your registrar. Add it while the workflow is still running. The workflow will wait up to 30 minutes for DNS to propagate.
+**If you set a custom domain:** it must be a name in the stack's Route 53 zone (``dns_zone_name``). Terraform validates its certificate itself; the name moves to the new site when ``cutover_dns = true`` is set (``infra/terraform/README.md``, "Add a custom domain").
 
 Step 10: After deployment
 --------------------------
@@ -280,7 +266,7 @@ When the workflow finishes, click the **Summary** tab inside the completed run. 
    Admin panel:  https://xxxx.cloudfront.net/api/admin/
 
 1. Open the **Admin panel** URL
-2. Log in with username ``admin`` and your ``ADMIN_PANEL_PASSWORD``
+2. Log in. Production creates no admin at boot: after a migration, log in with a superuser from the copied database; on a fresh production database, create one once with ``python manage.py createsuperuser`` (run it on an Elastic Beanstalk instance, inside the app container). On the test stack, log in as ``admin`` with the test Environment's own ``ADMIN_PANEL_PASSWORD``.
 3. Configure your chatbot: system prompt, persona, typing delays, message chunking
 4. Share the **Chatbot** URL with your study participants, or embed it in your Qualtrics/Prolific survey
 
@@ -327,10 +313,10 @@ Troubleshooting
 The workflow leaves the resources it already created in place. It does not delete anything. Fix the issue (usually a missing or incorrect secret) and run the workflow again. It continues from where it stopped.
 
 **The admin panel will not log in.**
-Make sure you are going to ``/api/admin/`` (not just ``/admin/``). The username is ``admin`` and the password is the value you set as ``ADMIN_PANEL_PASSWORD``.
+Make sure you are going to ``/api/admin/`` (not just ``/admin/``). On production, use a superuser from the copied database or one made with ``python manage.py createsuperuser``: there is no boot-created ``admin``. On the test stack, the username is ``admin`` and the password is the test Environment's ``ADMIN_PANEL_PASSWORD``.
 
 **The chatbot URL shows an error after deployment.**
-Application startup takes 5-10 minutes after infrastructure provisioning. Wait a few minutes and refresh. If the error persists, check the **Deploy Humanlike-Bot Client and Server to Production** workflow in the Actions tab.
+Application startup takes 5-10 minutes after infrastructure provisioning. Wait a few minutes and refresh. If the error persists, check the **Deploy ChatbotLab Client and Server to Production** workflow in the Actions tab.
 
 **The GH_PAT token expired and the workflow failed.**
 Generate a new fine-grained token (Step 6), update the ``GH_PAT`` secret in GitHub Settings, and re-run the workflow.

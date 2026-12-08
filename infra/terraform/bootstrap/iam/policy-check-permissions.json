@@ -1,0 +1,15 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "access-analyzer:ValidatePolicy",
+      "Resource": "*"
+    },
+    {
+      "Effect": "Deny",
+      "NotAction": "access-analyzer:ValidatePolicy",
+      "Resource": "*"
+    }
+  ]
+}

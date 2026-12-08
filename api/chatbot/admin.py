@@ -42,6 +42,7 @@ from .models import (
     Bot,
     Conversation,
     Keystroke,
+    Model,
     ModerationSettings,
     Persona,
     SurveyIngestToken,
@@ -119,6 +120,10 @@ class AvatarImageField(forms.FileField):
         return data
 
 
+# Label for models outside the curated list. Not "dead": some still answer.
+NOT_OFFERED = "(not offered for new bots)"
+
+
 class BotAdminForm(forms.ModelForm):
     """Custom form for Bot admin with avatar upload functionality"""
 
@@ -165,6 +170,7 @@ class BotAdminForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self._limit_models_to_active()
         if self.instance and self.instance.pk:
             # Show current avatar if exists
             try:
@@ -234,6 +240,38 @@ class BotAdminForm(forms.ModelForm):
         else:
             # Hide remove avatar option for new bots
             self.fields["remove_avatar"].widget = forms.HiddenInput()
+
+    def _limit_models_to_active(self):
+        """
+        Offer only active models — plus the bot's own model, even if retired.
+
+        Bots on retired models are frozen, not migrated: changing a study bot's
+        model would change the study. So the current model stays selectable
+        (and saving the bot keeps it), but no bot can move *to* a retired one.
+        """
+        field = self.fields.get("ai_model")
+        if field is None:
+            return
+        # The bot's model as saved now, read from the database: on the history
+        # revert view self.instance is an old version, whose model must not
+        # count as "current" (that would let a revert move the bot onto it).
+        current = (
+            Bot.objects.filter(pk=self.instance.pk)
+            .values_list("ai_model_id", flat=True)
+            .first()
+        )
+        field.queryset = Model.objects.select_related("provider").filter(
+            Q(is_active=True, provider__is_active=True) | Q(pk=current)
+        )
+        field.label_from_instance = lambda m: (
+            f"{m} {NOT_OFFERED}" if m.retired else str(m)
+        )
+        if current and Model.objects.get(pk=current).retired:
+            field.help_text = (
+                "This model is not offered for new bots. This bot keeps it so the "
+                "study's record stays as it was. It may no longer answer; check "
+                "with: manage.py check_models --all"
+            )
 
 
 class BaseAdmin(admin.ModelAdmin):
@@ -1126,7 +1164,8 @@ class BotAdmin(FormulaSafeExportMixin, HistoryAdmin):
 
     @admin.display(description="Model", ordering="ai_model__display_name")
     def model_name(self, obj):
-        return f"{obj.ai_model.provider.display_name} {obj.ai_model.display_name}"
+        name = f"{obj.ai_model.provider.display_name} {obj.ai_model.display_name}"
+        return f"{name} {NOT_OFFERED}" if obj.ai_model.retired else name
 
     @admin.display(description="Personas", ordering="n_personas")
     def persona_count(self, obj):
@@ -1253,6 +1292,16 @@ class BotAdmin(FormulaSafeExportMixin, HistoryAdmin):
             },
         ),
     )
+
+    def get_fieldsets(self, request, obj=None):
+        """On a bot with conversations, say why it can't be deleted or renamed."""
+        fieldsets = super().get_fieldsets(request, obj)
+        n = obj.conversation_count() if obj else 0
+        if not n:
+            return fieldsets
+        (title, options), *rest = fieldsets
+        note = format_html("<strong>{}</strong>", Bot.in_use_message(n))
+        return ((title, {**options, "description": note}), *rest)
 
     def save_model(self, request, obj, form, change):
         """Handle avatar image upload and processing"""
@@ -1546,6 +1595,29 @@ class BotAdmin(FormulaSafeExportMixin, HistoryAdmin):
                     f"Error removing avatar: {e!s}",
                     level="ERROR",
                 )
+
+    def has_delete_permission(self, request, obj=None):
+        # Bots define study conditions: superusers only, and never a bot with
+        # conversations (they name their bot, so they would be orphaned).
+        if not request.user.is_superuser:
+            return False
+        return obj is None or not obj.conversation_count()
+
+    def get_deleted_objects(self, objs, request):
+        """Bulk delete: refuse the whole action if any bot has conversations,
+        naming those bots, rather than Django's generic "no permission"."""
+        deleted, counts, perms_needed, protected = super().get_deleted_objects(
+            objs, request
+        )
+        in_use = [
+            f"{bot.name}: {Bot.in_use_message(n)}"
+            for bot in objs
+            if (n := bot.conversation_count())
+        ]
+        if in_use:
+            perms_needed.discard(self.opts.verbose_name)
+            protected = [*protected, *in_use]
+        return deleted, counts, perms_needed, protected
 
     def delete_model(self, request, obj):
         """Clean up avatar files when bot is deleted"""

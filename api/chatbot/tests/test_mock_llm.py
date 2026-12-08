@@ -100,6 +100,32 @@ def bot_and_conv(db):
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
+async def test_mock_llm_reply_can_be_set(bot_and_conv):
+    """MOCK_LLM_REPLY replaces the mock's text, e.g. with several sentences so
+    the e2e journey sees a reply in more than one chunk."""
+    bot, conv = bot_and_conv
+    reply = "First sentence here. Then a second one. And a third."
+
+    with (
+        patch("chatbot.services.runchat._MOCK_LLM", True),
+        patch("chatbot.services.runchat._MOCK_LLM_REPLY", reply),
+        patch("chatbot.services.runchat.asyncio.sleep", new_callable=AsyncMock),
+        patch(
+            "chatbot.services.runchat.moderate_message", return_value=ModerationResult()
+        ),
+    ):
+        response, _ = await run_chat_round(
+            bot_name=bot.name,
+            conversation_id=conv.conversation_id,
+            participant_id="p_mock",
+            message="Hello",
+        )
+
+    assert response == reply
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
 async def test_mock_llm_skips_kani(bot_and_conv):
     """MOCK_LLM=true must not instantiate or call Kani."""
     bot, conv = bot_and_conv

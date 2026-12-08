@@ -12,7 +12,7 @@
 # `terraform init` time, which keeps account-specific values out of git:
 #   terraform init -backend-config=backend.hcl \
 #     -backend-config="key=<project>/<environment>/terraform.tfstate"
-# Each environment has its own key, so staging and production never share a
+# Each environment has its own key, so test and production never share a
 # state file.
 # -----------------------------------------------------------------------------
 
@@ -57,19 +57,12 @@ provider "aws" {
 provider "aws" {
   alias  = "us_east_1"
   region = "us-east-1"
+
+  default_tags {
+    tags = local.common_tags
+  }
 }
 
 # I use this data source to look up the current AWS account ID at plan time.
 # Several downstream resources (IAM policies, EB service role ARNs) need it.
 data "aws_caller_identity" "current" {}
-
-# Auto-generated Django secret key. Stored in Terraform state so it is stable
-# across every re-deploy — Django uses it to sign sessions and CSRF tokens, so
-# changing it would log out all active users.
-resource "random_password" "django_secret_key" {
-  length  = 64
-  special = false
-  keepers = {
-    project = var.project_name
-  }
-}

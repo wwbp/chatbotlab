@@ -1,0 +1,21 @@
+{
+  "study": "e2e-study",
+  "row": {"conversations": 3, "utterances": 6, "conditions": {"A": 2, "B": 1}},
+  "zip": {
+    "conversations.csv": 3,
+    "utterances.csv": 6,
+    "keystrokes.csv": 1,
+    "survey_responses.csv": 1
+  },
+  "filtered_by_condition": {
+    "B": {
+      "row": {"conversations": 1, "utterances": 3, "conditions": {"B": 1}},
+      "zip": {
+        "conversations.csv": 1,
+        "utterances.csv": 3,
+        "keystrokes.csv": 0,
+        "survey_responses.csv": 1
+      }
+    }
+  }
+}

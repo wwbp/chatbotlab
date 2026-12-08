@@ -59,6 +59,8 @@ Then:
 
 Log into the admin, create a **Bot** (name, prompt, model), and open the chat UI to talk to it.
 
+The admin offers only the models marked active. Bots on any other model keep it and are labelled "(not offered for new bots)". To see which models answer, run `docker exec chatbotlab-backend-1 python manage.py check_models` (one tiny real call per active model; `--all` for every model). It changes nothing in the database.
+
 Migrations run automatically when the backend container starts, so there is no migrate step here. `make superuser` **is** required — the development image does not create one for you.
 
 ### Working without API keys or cost
@@ -92,7 +94,7 @@ Survey platform (Qualtrics / REDCap / LimeSurvey)
                          ┌───────────────────────────┼──────────────────────────┐
                          ▼                           ▼                          ▼
                  ┌───────────────┐         ┌──────────────────┐        ┌────────────────┐
-                 │ OpenAI        │         │  MariaDB         │        │  Redis         │
+                 │ OpenAI        │         │  MySQL           │        │  Redis         │
                  │ moderation    │         │  bots, convos,   │        │  conversation  │
                  │ + LLM engines │         │  utterances      │        │  history cache │
                  └───────────────┘         └──────────────────┘        └────────────────┘
@@ -114,7 +116,7 @@ Human-like touches (typing delays, message chunking, idle follow-ups) are comput
 api/                Django backend
   chatbot/            models, views, admin, services (chat, moderation, voice, follow-up)
   server/             LLM engine factory (OpenAI / Anthropic / Bedrock)
-  generic_chatbot/    settings, ASGI entrypoint, root URLs
+  chatbotlab/         settings, ASGI entrypoint, root URLs
 web/                React + Vite chat UI
 docs/               Sphinx documentation (published to GitHub Pages)
 infra/terraform/    Terraform for the AWS environment
@@ -150,7 +152,7 @@ make test-web        # frontend (vitest)
 docker exec chatbotlab-backend-1 pytest chatbot/tests/test_chatbot_view.py -k moderation -v
 ```
 
-Backend tests live in `api/chatbot/tests/` and run against a real MariaDB, created as `test_<DATABASE_NAME>`. Tests marked `integration` make live API calls and are **deselected by default** (see `api/pytest.ini`); run them with `-m integration` and real keys.
+Backend tests live in `api/chatbot/tests/` and run against a real MySQL 8.4, created as `test_<DATABASE_NAME>`. Tests marked `integration` make live API calls and are **deselected by default** (see `api/pytest.ini`); run them with `-m integration` and real keys.
 
 ### Database changes
 
@@ -170,7 +172,7 @@ make migrate
 
 ### CI
 
-Every push runs [`ci.yml`](.github/workflows/ci.yml): backend lint (`ruff check`, `ruff format --check`, `isort --check`), backend tests against MariaDB and Redis, frontend lint, and frontend tests. All four must pass before a deploy workflow will run.
+Every push runs [`ci.yml`](.github/workflows/ci.yml): backend lint (`ruff check`, `ruff format --check`, `isort --check`), backend tests against MySQL 8.4 and Redis, frontend lint, and frontend tests. All four must pass before a deploy workflow will run.
 
 ---
 
@@ -182,13 +184,13 @@ All configuration is environment variables, loaded from `api/.env` and `web/.env
 
 | Variable | Purpose |
 |---|---|
-| `SECRET_KEY` | Django secret key. **Required.** |
+| `SECRET_KEY` | Django secret key. **Required.** On a Terraform stack it, the API keys and the database credentials come from AWS Secrets Manager instead (`APP_SECRET_ID`, `DATABASE_SECRET_ID`; see docs/deployment/technical-reference.rst, "Secrets") |
 | `DEBUG` | `true` locally, never in production |
 | `DATABASE_*` | Connection Django uses |
-| `MYSQL_*` | Credentials the MariaDB container is created with — must agree with `DATABASE_*` |
+| `MYSQL_*` | Credentials the MySQL container is created with — must agree with `DATABASE_*` |
 | `REDIS_URL` | Conversation history cache |
 | `OPENAI_API_KEY` | LLM replies **and moderation** — moderation silently no-ops without it |
-| `ANTHROPIC_API_KEY` | Optional, for Anthropic-backed bots |
+| `ANTHROPIC_API_KEY` | Optional, only for older bots on Anthropic-direct models. New bots get Claude through Bedrock (`AWS_*`) |
 | `AWS_*` | S3 for avatars and voice recordings; required in production |
 | `MOCK_LLM` | `true` skips all LLM **and moderation** calls and returns canned replies |
 | `DJANGO_SUPERUSER_*` | Used by `make superuser`; on Elastic Beanstalk the entrypoint creates the user on first boot |
@@ -222,7 +224,7 @@ Production runtime configuration lives in Elastic Beanstalk environment variable
 
 ### Infrastructure
 
-AWS resources are defined in [`infra/terraform/`](infra/terraform/) and managed by [`deploy-infrastructure.yml`](.github/workflows/deploy-infrastructure.yml) (with a matching destroy workflow). Researchers standing up their own instance should follow the [deployment guide](https://wwbp.github.io/chatbotlab/deployment/) rather than running Terraform by hand.
+AWS resources are defined in [`infra/terraform/`](infra/terraform/) and managed by [`deploy-infrastructure.yml`](.github/workflows/deploy-infrastructure.yml) (with a matching destroy workflow), started by hand: `production` from `main`, or the on-demand `test` stack in the lab's separate TEST AWS account. Pull requests run only offline Terraform checks, with no AWS access. Setup: [`infra/terraform/README.md`](infra/terraform/README.md). Researchers standing up their own instance should follow the [deployment guide](https://wwbp.github.io/chatbotlab/deployment/) rather than running Terraform by hand.
 
 ---
 
@@ -235,7 +237,7 @@ The Compose file claims the fixed names `db`, `redis`, and `react_app`. Another 
 The database user lacks rights to create Django's test database. A fresh volume grants them automatically; an older one may not. Fix in place:
 
 ```bash
-docker exec db mariadb -uroot -p"$MYSQL_ROOT_PASSWORD" \
+docker exec db mysql -uroot -p"$MYSQL_ROOT_PASSWORD" \
   -e "GRANT ALL PRIVILEGES ON \`test\_%\`.* TO '<DATABASE_USER>'@'%'; FLUSH PRIVILEGES;"
 ```
 
@@ -248,8 +250,14 @@ The user probably does not exist — the development image does not create one. 
 **Moderation never blocks anything**
 Either `MOCK_LLM=true`, or `OPENAI_API_KEY` is unset — both make `moderate_message` return before it calls the API. Global moderation can also be switched off in the admin under *Global Moderation Settings*.
 
+**Local data is gone after the switch from MariaDB to MySQL**
+MySQL cannot open a MariaDB data directory, so the database now lives in a new `mysql-data` volume and starts empty (the backend applies migrations on start; run `make superuser` again). The old data is still in the `chatbotlab_mariadb-data` volume; remove it with `docker volume rm chatbotlab_mariadb-data` once you no longer need it.
+
+**`make up` fails to initialise the database, mentioning `init.sql`**
+Older Compose files mounted an untracked `.devcontainer/init.sql`; on a fresh clone Docker created a directory in its place and the first start failed. The mount is gone. If you kept SQL there, it no longer runs: apply it by hand with `docker exec -i db mysql -uroot -p"$MYSQL_ROOT_PASSWORD" < .devcontainer/init.sql`.
+
 **Database connection errors after changing `.env`**
-The MariaDB user is created only on first initialisation. Run `make reset` to rebuild the volume — this deletes local data.
+The MySQL user is created only on first initialisation. Run `make reset` to rebuild the volume — this deletes local data.
 
 ---
 
