@@ -28,7 +28,7 @@ waf_enabled = true
 # stack only with cutover_dns = true (docs/deployment/data-migration.rst,
 # step 11: the old distribution must give up the alias first).
 domain_name = "bot.wwbp.org"
-cutover_dns = false
+cutover_dns = true
 
 # Where invite and password-reset links point, and an allowed CORS/CSRF origin.
 # Set apart from domain_name: moving the bot.wwbp.org alias to this stack's
