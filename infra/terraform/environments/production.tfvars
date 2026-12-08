@@ -27,7 +27,7 @@ waf_enabled = true
 # next apply create and validate the certificate; the name moves to this
 # stack only with cutover_dns = true (docs/deployment/data-migration.rst,
 # step 11: the old distribution must give up the alias first).
-domain_name = ""
+domain_name = "bot.wwbp.org"
 cutover_dns = false
 
 # Where invite and password-reset links point, and an allowed CORS/CSRF origin.
