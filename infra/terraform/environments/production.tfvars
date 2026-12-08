@@ -36,8 +36,8 @@ cutover_dns = false
 site_url = "https://bot.wwbp.org"
 
 # The migration window (docs/deployment/data-migration.rst, steps 5 to 10).
-# Open: the final snapshot's encrypted copy is restored privately into this
+# Was open on 2026-12-08: the final snapshot's encrypted copy is restored privately into this
 # stack and the new app is held at 0 instances. Closed again in step 10.
-migration_window          = true
+migration_window          = false
 migration_source_snapshot = "chatbotlab-production-migration-source-20261208-2102"
 migration_freeze_time     = "2026-12-08T21:00:27Z"
