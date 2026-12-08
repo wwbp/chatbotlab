@@ -278,6 +278,14 @@ check(
     and "exit 1" in block(bootstrap_step, re.escape('if [[ "$legacy" != "0" ]]; then')),
     "deploy-infrastructure.yml: the bootstrap step must exit 1 while the old <prefix>/terraform.tfstate exists",
 )
+# With no object under the prefix, `--query KeyCount --output text` prints
+# "None", not "0", so the guard stopped production with no old state there
+# (run 48104405752). The count must come from a query that prints 0 for none.
+check(
+    "--query 'length(not_null(Contents, `[]`))' --output text" in bootstrap_step
+    and "--query 'KeyCount'" not in bootstrap_step,
+    "deploy-infrastructure.yml: the old-state check must count with length(not_null(Contents, `[]`)), not KeyCount",
+)
 choices = re.search(r"\n      environment:\n(?:        .*\n)*?        options:\n((?:          - .*\n)+)", deploy)
 check(
     choices and sorted(re.findall(r"- (\w+)", choices.group(1))) == ["production", "test"],
