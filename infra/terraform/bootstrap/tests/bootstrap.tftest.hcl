@@ -268,3 +268,21 @@ run "refuses_an_empty_domain" {
 
   expect_failures = [var.site_domain]
 }
+
+# An Elastic Beanstalk environment update reads its stack's template with the
+# caller's credentials. Without this the deploy role's update-environment is
+# refused ("no permissions boundary allows the cloudformation:GetTemplate action").
+run "boundaries_allow_reading_the_environment_stack_template" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for e in ["production", "test"] : anytrue([
+        for st in jsondecode(aws_iam_policy.this["boundary-${e}"].policy).Statement :
+        st.Effect == "Allow" && contains(flatten([st.Action]), "cloudformation:Get*") &&
+        try(st.Condition.StringEquals["aws:ResourceTag/Environment"], "") == e
+      ])
+    ])
+    error_message = "each boundary must allow cloudformation:Get* on its own environment's tagged stacks"
+  }
+}
