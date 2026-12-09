@@ -94,19 +94,43 @@ jobs:
           role-to-assume: arn:aws:iam::${{ secrets.AWS_PROD_ACCOUNT_ID || secrets.AWS_ACCOUNT_ID }}:role/${{ secrets.AWS_PROD_ROLE_NAME || secrets.AWS_ROLE_NAME }}
           aws-region: us-east-1
 
-      - name: Install AWS Elastic Beanstalk CLI
-        run: |
-          pip install awsebcli
-
+      # Plain AWS CLI, not the EB CLI: `eb deploy` first calls
+      # elasticbeanstalk:CreateStorageLocation on "*", which the Terraform
+      # stack's permissions boundary refuses. These calls touch only this
+      # application's own keys, versions and environment.
       - name: Deploy Django to Elastic Beanstalk
+        env:
+          APP: ${{ secrets.AWS_PROD_BACKEND_APPLICATION_NAME || secrets.AWS_BACKEND_APPLICATION_NAME }}
+          ENV_NAME: ${{ secrets.AWS_PROD_BACKEND_ENVIRONMENT_NAME }}
         run: |
-          cd api
-          eb init -p docker ${{ secrets.AWS_PROD_BACKEND_APPLICATION_NAME || secrets.AWS_BACKEND_APPLICATION_NAME }} --region us-east-1
-          eb use ${{ secrets.AWS_PROD_BACKEND_ENVIRONMENT_NAME }}
-          eb deploy --timeout 30
+          set -euo pipefail
+          ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+          BUCKET="elasticbeanstalk-us-east-1-${ACCOUNT}"
+          VERSION="app-${GITHUB_SHA::7}-$(date -u +%y%m%d%H%M%S)"
+          git archive --format=zip -o "/tmp/${VERSION}.zip" "HEAD:api"
+          aws s3 cp --quiet "/tmp/${VERSION}.zip" "s3://${BUCKET}/${APP}/${VERSION}.zip"
+          aws elasticbeanstalk create-application-version --application-name "$APP" \
+            --version-label "$VERSION" --source-bundle "S3Bucket=${BUCKET},S3Key=${APP}/${VERSION}.zip" \
+            --query 'ApplicationVersion.VersionLabel' --output text
+          aws elasticbeanstalk update-environment --environment-name "$ENV_NAME" \
+            --version-label "$VERSION" --query 'Status' --output text
+          aws elasticbeanstalk wait environment-updated --environment-names "$ENV_NAME"
+          # The wait ends when the update ends, also after a failed one that
+          # rolled back: the environment must now run this version, healthy.
+          # Health can lag the update by a minute or two.
+          for attempt in $(seq 1 12); do
+            read -r RUNNING HEALTH < <(aws elasticbeanstalk describe-environments --environment-names "$ENV_NAME" \
+              --query 'Environments[0].[VersionLabel,Health]' --output text)
+            echo "Running ${RUNNING}, health ${HEALTH}"
+            [[ "$RUNNING" == "$VERSION" ]] || { echo "::error::The environment runs ${RUNNING}, not ${VERSION}: the update was rolled back."; exit 1; }
+            [[ "$HEALTH" == "Green" ]] && exit 0
+            sleep 15
+          done
+          echo "::error::The environment runs ${VERSION} but is not healthy (${HEALTH})."
+          exit 1
 
   # ── Check the deployed site actually works ───────────────────────────────────
-  # `eb deploy` succeeding only means the new version was rolled out. This
+  # The deploy step succeeding only means the new version was rolled out. This
   # fails the workflow if the API cannot reach its database or cache, or the
   # frontend is not being served. It reports a broken deploy; it does not roll
   # one back.

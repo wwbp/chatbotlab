@@ -216,6 +216,25 @@ for prod, old in ALLOWED_FALLBACKS:
     without_fallbacks = re.sub(rf"(secrets\.{prod})\s*\|\|\s*secrets\.{old}\b", r"\1", without_fallbacks)
 shared = {name for name in aws_secrets(without_fallbacks) if "PROD" not in name}
 check(not shared, f"production.yml reads secrets that staging.yml owns: {sorted(shared)}")
+# The EB CLI calls elasticbeanstalk:CreateStorageLocation (resource "*"), which
+# the stack's permissions boundary does not allow: the first workflow deploy to
+# the Terraform-built stack failed on it (run 48345918835). production.yml
+# deploys with plain AWS CLI calls on the stack's own application instead.
+check(
+    "awsebcli" not in production_yml and "eb deploy" not in production_yml,
+    "production.yml must not use the EB CLI (it needs elasticbeanstalk:CreateStorageLocation)",
+)
+check(
+    all(
+        call in production_yml
+        for call in (
+            "aws elasticbeanstalk create-application-version",
+            "aws elasticbeanstalk update-environment",
+            "aws elasticbeanstalk wait environment-updated",
+        )
+    ),
+    "production.yml must create the application version, update the environment and wait for it",
+)
 
 # The job that writes the secrets must belong to the chosen GitHub Environment,
 # so that environment's protection rules (reviewers, branches) apply to it,
