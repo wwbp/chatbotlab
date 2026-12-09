@@ -344,6 +344,11 @@ def conversations_naming(names):
     (Utterance.bot_name). They can differ: a reused conversation_id with another
     bot_name stamps that bot on the utterances only. Both count.
     """
+    if isinstance(names, models.QuerySet):
+        # Read the names first and compare them as plain values. As a subquery
+        # MySQL compares two columns, and refuses (error 1267) when the tables
+        # differ in collation, as production's do.
+        names = list(names.values_list("name", flat=True))
     return Conversation.objects.filter(
         models.Q(bot_name__in=names) | models.Q(utterances__bot_name__in=names)
     ).distinct()
