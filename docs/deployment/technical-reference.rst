@@ -317,6 +317,11 @@ Before this change, Terraform state held the database password, a generated ``SE
          | while read -r id; do aws s3api delete-object --bucket "$BUCKET" --key "$KEY" --version-id "$id"; done
 
 
+Database access for a person
+----------------------------
+
+The database is private: it accepts connections from the app servers only. A person with AWS credentials for the account opens a tunnel with ``scripts/db-tunnel.sh [environment] [local port]`` (default ``production`` and ``3307``), leaves it running, and points any MySQL client (a VS Code extension, a data tool) at ``127.0.0.1:<local port>``. The tunnel is AWS Session Manager port forwarding through an app server: no SSH, no open port, and AWS records who opened it. It needs the ``session-manager-plugin`` on the laptop. The instance role holds the five agent actions for this (``iam.tf``, ``eb_instance_session_manager``) and each permissions boundary allows them. Use it for queries, not bulk copies: a long stream stalled in a rehearsal, which is why the migration copy runs inside AWS. People without AWS credentials use the admin panel's exports.
+
 Security configuration
 -----------------------
 

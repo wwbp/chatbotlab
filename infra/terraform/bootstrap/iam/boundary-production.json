@@ -238,7 +238,9 @@
         "elasticbeanstalk:DescribeP*",
         "elasticbeanstalk:List*",
         "elasticloadbalancing:Describe*",
-        "rds:Describe*"
+        "rds:Describe*",
+        "ssm:UpdateInstanceInformation",
+        "ssmmessages:*"
       ],
       "Resource": "*"
     },

@@ -246,3 +246,22 @@ run "instance_role_bedrock_is_converse_on_anthropic_only" {
     error_message = "Bedrock must be granted on Anthropic foundation models and this account's us.anthropic.* inference profiles only, never on \"*\"."
   }
 }
+
+# Database access for a person: Session Manager port forwarding through an app
+# server (scripts/db-tunnel.sh), so the database stays private. The agent needs
+# exactly these five actions; AmazonSSMManagedInstanceCore would add more and
+# is not on the apply role's attach list.
+run "instance_role_lets_session_manager_reach_it" {
+  command = plan
+
+  assert {
+    condition = toset(flatten([
+      for st in jsondecode(aws_iam_role_policy.eb_instance_session_manager.policy).Statement : flatten([st.Action])
+      ])) == toset([
+      "ssm:UpdateInstanceInformation",
+      "ssmmessages:CreateControlChannel", "ssmmessages:CreateDataChannel",
+      "ssmmessages:OpenControlChannel", "ssmmessages:OpenDataChannel",
+    ])
+    error_message = "The instance role's Session Manager policy must hold exactly the five agent actions."
+  }
+}

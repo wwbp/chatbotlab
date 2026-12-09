@@ -268,3 +268,20 @@ run "refuses_an_empty_domain" {
 
   expect_failures = [var.site_domain]
 }
+
+# The stack's app servers register with Session Manager for the database
+# tunnel (scripts/db-tunnel.sh); a boundary without these silently blocks it.
+run "boundaries_allow_the_session_manager_agent" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for e in ["production", "test"] : length([
+        for st in jsondecode(aws_iam_policy.this["boundary-${e}"].policy).Statement : st
+        if st.Effect == "Allow" && st.Resource == "*" && try(st.Condition, null) == null &&
+        contains(flatten([st.Action]), "ssmmessages:*") && contains(flatten([st.Action]), "ssm:UpdateInstanceInformation")
+      ]) == 1
+    ])
+    error_message = "each boundary must allow ssmmessages:* and ssm:UpdateInstanceInformation on * without a condition"
+  }
+}

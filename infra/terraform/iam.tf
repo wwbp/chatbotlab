@@ -181,6 +181,30 @@ resource "aws_iam_role_policy" "eb_instance_send_email" {
   })
 }
 
+# Lets the Session Manager agent on the app servers register and carry a
+# session, so a person with AWS credentials can forward a local port to the
+# private database (scripts/db-tunnel.sh). These actions take no resource.
+resource "aws_iam_role_policy" "eb_instance_session_manager" {
+  name = "${local.name_prefix}-session-manager"
+  role = aws_iam_role.eb_instance_role.name
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid    = "SessionManagerAgent"
+      Effect = "Allow"
+      Action = [
+        "ssm:UpdateInstanceInformation",
+        "ssmmessages:CreateControlChannel",
+        "ssmmessages:CreateDataChannel",
+        "ssmmessages:OpenControlChannel",
+        "ssmmessages:OpenDataChannel",
+      ]
+      Resource = "*"
+    }]
+  })
+}
+
 # The instance profile is what actually gets attached to EC2 instances.
 # An IAM role cannot be attached directly — it must be wrapped in a profile.
 resource "aws_iam_instance_profile" "eb_instance_profile" {
