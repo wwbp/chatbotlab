@@ -134,7 +134,7 @@ It does not delete the Terraform state bucket. The GitHub OIDC provider is never
 
 1. Runs the CI suite (``ci.yml``) as a prerequisite
 2. **Frontend:** builds React with ``VITE_API_URL`` injected, syncs to S3, invalidates CloudFront cache
-3. **Backend:** runs ``eb deploy`` via the AWS EB CLI, which packages and uploads the Docker image and triggers a rolling deployment on EB
+3. **Backend:** production uploads the ``api/`` bundle and calls ``create-application-version`` and ``update-environment`` with the AWS CLI, then waits for a healthy environment on that version (staging still runs ``eb deploy`` via the AWS EB CLI); either way EB builds the Docker image and does a rolling deployment
 4. **Smoke test:** once both deploys finish, runs ``scripts/smoke.sh <site-url>``, which polls ``/api/health/ready/`` for up to five minutes and then checks that ``/`` serves the app. The workflow fails if either check does not pass. It reports a broken deploy; it does not roll it back. ``staging.yml`` does the same.
 
 The site URL is ``https://bot.wwbp.org`` (``https://dev.bot.wwbp.org`` for staging) in the ``wwbp/chatbotlab`` repository. Any other deployment sets the repository variable ``PRODUCTION_SITE_URL`` (``STAGING_SITE_URL``) to its own URL, for example ``https://xxxx.cloudfront.net``; without it the smoke test is skipped with a warning.
