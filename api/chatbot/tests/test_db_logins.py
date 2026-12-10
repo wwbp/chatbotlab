@@ -11,7 +11,7 @@ import pytest
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 
-from chatbot.services.db_logins import create_login, drop_login
+from chatbot.services.db_logins import create_login, drop_login, set_tables
 
 pytestmark = [
     pytest.mark.django_db(transaction=True),
@@ -171,3 +171,51 @@ def test_login_requires_tls_unless_the_setting_turns_it_off(login, settings):
         create_login(login, [GRANTED])
     assert ssl_type() == "ANY"
     assert any("REQUIRE SSL" in query["sql"] for query in queries)
+
+
+def test_set_tables_swaps_the_grants_and_keeps_the_password(login):
+    password = create_login(login, [GRANTED, "chatbot_utterance"])
+
+    set_tables(login, ["chatbot_utterance", "chatbot_keystroke"])
+
+    conn = _connect(login, password)  # a new session, same password
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*) FROM chatbot_utterance")
+        cursor.execute("SELECT COUNT(*) FROM chatbot_keystroke")
+        assert _refused(conn, f"SELECT COUNT(*) FROM {GRANTED}")
+        assert _refused(conn, "INSERT INTO chatbot_keystroke () VALUES ()")
+        cursor.execute("SHOW GRANTS")
+        assert len(cursor.fetchall()) == 3  # the bare account and two tables
+    finally:
+        conn.close()
+
+
+def test_set_tables_takes_a_table_away_from_an_open_session(login):
+    password = create_login(login, [GRANTED, "chatbot_utterance"])
+    conn = _connect(login, password)
+    try:
+        conn.cursor().execute(f"SELECT COUNT(*) FROM {GRANTED}")
+
+        set_tables(login, ["chatbot_utterance"])
+
+        assert _refused(conn, f"SELECT COUNT(*) FROM {GRANTED}")
+    finally:
+        conn.close()
+
+
+def test_set_tables_validates_like_create_login_and_then_changes_nothing(login):
+    password = create_login(login, [GRANTED])
+
+    with pytest.raises(ValueError, match="bad login name"):
+        set_tables("dbx_a'b", [GRANTED])
+    with pytest.raises(ValueError, match="at least one table"):
+        set_tables(login, [])
+    with pytest.raises(ValueError, match="not tables of this database"):
+        set_tables(login, ["mysql.user"])
+
+    conn = _connect(login, password)
+    try:
+        conn.cursor().execute(f"SELECT COUNT(*) FROM {GRANTED}")
+    finally:
+        conn.close()

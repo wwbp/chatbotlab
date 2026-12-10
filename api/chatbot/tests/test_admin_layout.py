@@ -65,7 +65,8 @@ def test_superuser_index_shows_three_groups_in_order():
 
     assert _groups(response.context["app_list"]) == [
         ("Study setup", STUDY_SETUP),
-        ("Participant data", PARTICIPANT_DATA),
+        # Database access needs its own right, which only a superuser has here.
+        ("Participant data", [*PARTICIPANT_DATA, "DatabaseAccess"]),
         ("Oversight", OVERSIGHT),
     ]
     html = response.content.decode()

@@ -53,6 +53,16 @@ in :doc:`exporting`) or JSON. The page is read-only: it runs on a database
 connection that refuses every change, so a query cannot add, edit or delete
 anything. It keeps a log of who ran what. :doc:`schema` lists the tables.
 
+To use your own SQL tool instead (a VS Code extension, DBeaver, R or Python),
+open **Database access** in the admin. It is listed for people an
+administrator has given the "Can connect to the database with their own SQL
+tool" permission, on deployments that have a database bastion. Paste your SSH
+public key, check the address you connect from and save: the page shows the
+connection details and, once, the password of a personal read-only database
+login. That login can read only the participant-data tables you may export.
+Your key and address are accepted for 30 days; save again to renew, ask for a
+new password if you lose it, or remove your access when you are done.
+
 Export options
 --------------
 
