@@ -392,6 +392,34 @@ Residual risks, accepted for now:
   id. A manifest names an application, a version label and where its bundle
   is; the deployed code next to it stays out of reach, except the role's own
   application's. Separate AWS accounts remove this.
+- **The deploy role in the shared bucket** (boundary): `production.yml`
+  deploys a version as `<PREFIX>-production-github-actions`, and Elastic
+  Beanstalk then works in the shared bucket with that role's permissions.
+  The boundary allows there, and nowhere else in the bucket:
+  - the application's own keys: `<PREFIX>-<env>/` and, under `resources/`,
+    any folder named `<PREFIX>-<env>` (Elastic Beanstalk copies the bundle
+    to `resources/environments/<id>/_runtime/_versions/<PREFIX>-<env>/`);
+  - reads of the bucket's settings (`s3:GetBucket*`) and of its marker file
+    `.elasticbeanstalk`;
+  - `s3:PutObjectAcl` on the application's keys under `resources/`, only
+    through Elastic Beanstalk (`aws:CalledVia`): the bucket has no
+    public-access block, so a direct ACL write could make a file public;
+  - production only: its own environment folder,
+    `resources/environments/e-zkzmvdcb3g/`, where the deployment manifests
+    are. The folder is named by the environment id, so no other
+    environment's folder is reachable, not even one made later.
+    **If the production environment is rebuilt it gets a new id**: put it in
+    `bootstrap/iam/boundary-production.json` and in `OWN_EB_ENVIRONMENT_ID`
+    (`tests/check_workflows.py`), then apply `bootstrap/` again. Until then
+    a version deploy is refused in the new folder; the application itself
+    keeps running.
+
+  This covers every role the stack creates, the instance role too: it can
+  now write in its own environment's folder (it could already write its
+  own application's keys there). S3 does not say which object a refused
+  call was for, and CloudTrail does not record object calls, so the list
+  above is what the same update used when an administrator ran it
+  (2026-12-10), not a proven minimum.
 - **Reads of an Elastic Beanstalk stack that does not exist yet** (edge
   policy): allowed on `stack/awseb-*` only while the stack has no
   `elasticbeanstalk:environment-id` tag. This relies on CloudFormation
@@ -404,9 +432,26 @@ Residual risks, accepted for now:
   run an instance from a launch template without tagging it. Only in its own
   subnets and security groups; an untagged instance would have to be removed
   by an administrator.
-- The boundaries (at the 6144-character limit) do not restrict which subnets
-  and security groups the stack's own roles launch instances into; the
-  apply roles do. Production/test crossing is still refused by the tag Deny.
+- The boundaries do not restrict which subnets and security groups the
+  stack's own roles launch instances into; the apply roles do.
+  Production/test crossing is still refused by the tag Deny.
+- **Service wildcards in the boundaries**: a role the stack creates may
+  call every Auto Scaling, CloudFormation, EC2 and load balancing action,
+  but only on resources tagged with its own `Environment` and `Project`
+  (Elastic Beanstalk drives these services with the caller's permissions,
+  and a list of verbs was one failed deploy per missing verb). An action
+  that takes no tagged resource is not granted by this: the tag condition
+  cannot hold. So the role can now, on its own environment's resources,
+  also stop, start or reboot instances, change the stack directly
+  (change sets, stack policy), replace routes and instance profiles, and
+  retag them within the stack's keys. One Deny limits the tag keys such a
+  call may send. Another refuses the calls that take data or traffic out:
+  console output, the Windows password, launch template data, images,
+  snapshots, exports, traffic mirrors and VPC peering.
+  `tests/check_workflows.py`
+  keeps each boundary 100 characters under IAM's 6144, and checks against
+  `tests/boundary-baseline/` (the boundaries live on 2026-12-10) that a
+  change takes nothing away.
 - RDS actions that name a source (`CopyDBSnapshot`,
   `RestoreDBInstanceToPointInTime`, `CreateDBInstanceReadReplica`) are
   authorised on the source ARN too: confirm with
