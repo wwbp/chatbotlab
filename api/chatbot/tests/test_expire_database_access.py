@@ -142,6 +142,21 @@ def test_login_no_active_record_stands_for_is_dropped(grant, firewall):
     assert kept.login_name not in output
 
 
+def test_active_login_made_for_any_address_is_moved_to_the_bastions(
+    grant, firewall, monkeypatch
+):
+    kept = grant("grace", OFFICE)
+    monkeypatch.setenv("DB_BASTION_PRIVATE_IP", "10.0.1.5")
+
+    output = _run()
+
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT User, Host FROM mysql.user WHERE User LIKE 'dbx%'")
+        assert cursor.fetchall() == ((kept.login_name, "10.0.1.5"),)
+    assert kept.login_name in output
+    assert _run() == ""
+
+
 def test_running_again_changes_and_prints_nothing(grant, firewall):
     grant("ada", HOME, expires_in=YESTERDAY)
     grant("grace", OFFICE)
