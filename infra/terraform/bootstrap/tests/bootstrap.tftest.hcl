@@ -279,11 +279,11 @@ run "boundaries_allow_reading_the_environment_stack_template" {
     condition = alltrue([
       for e in ["production", "test"] : anytrue([
         for st in jsondecode(aws_iam_policy.this["boundary-${e}"].policy).Statement :
-        st.Effect == "Allow" && contains(flatten([st.Action]), "cloudformation:Get*") &&
+        st.Effect == "Allow" && contains(flatten([st.Action]), "cloudformation:*") &&
         try(st.Condition.StringEquals["aws:ResourceTag/Environment"], "") == e
       ])
     ])
-    error_message = "each boundary must allow cloudformation:Get* on its own environment's tagged stacks"
+    error_message = "each boundary must allow cloudformation:* (GetTemplate among them) on its own environment's tagged stacks"
   }
 }
 
@@ -299,7 +299,7 @@ run "boundaries_allow_reading_the_bundle_access_settings" {
       for e in ["production", "test"] : anytrue([
         for st in jsondecode(aws_iam_policy.this["boundary-${e}"].policy).Statement :
         st.Effect == "Allow" && contains(flatten([st.Action]), "s3:GetObject*") &&
-        anytrue([for r in flatten([st.Resource]) : endswith(r, "-${e}/*") && strcontains(r, ":::elasticbeanstalk-*/")])
+        contains(flatten([st.Resource]), "arn:aws:s3:::elasticbeanstalk-*-123456789012/chatbotlab-${e}/*")
       ])
     ])
     error_message = "each boundary must allow s3:GetObject* on its own environment's Elastic Beanstalk bundles"
@@ -308,8 +308,10 @@ run "boundaries_allow_reading_the_bundle_access_settings" {
 
 # The same update then works in the shared elasticbeanstalk bucket with the
 # caller's credentials: it reads the bucket policy and the bucket's marker
-# file (.elasticbeanstalk), and sets an access grant on its copy of the bundle.
-# tests/check_workflows.py checks what must stay refused there.
+# file (.elasticbeanstalk), copies the bundle under resources/ and sets an
+# access grant on the copy. The grant only through Elastic Beanstalk: the
+# bucket has no public-access block. tests/check_workflows.py checks what must
+# stay refused there.
 run "boundaries_allow_a_version_deploy_in_the_shared_bucket" {
   command = plan
 
@@ -328,17 +330,36 @@ run "boundaries_allow_a_version_deploy_in_the_shared_bucket" {
     condition = alltrue([
       for e in ["production", "test"] : anytrue([
         for st in jsondecode(aws_iam_policy.this["boundary-${e}"].policy).Statement :
-        st.Effect == "Allow" && length(setsubtract(["s3:GetBucket*", "s3:PutObject*"], flatten([st.Action]))) == 0 &&
-        length(setsubtract(["arn:aws:s3:::elasticbeanstalk-*-123456789012", "arn:aws:s3:::elasticbeanstalk-*/chatbotlab-${e}/*"], flatten([st.Resource]))) == 0
+        st.Effect == "Allow" && !can(st.Condition) && length(setsubtract(["s3:GetBucket*", "s3:PutObject"], flatten([st.Action]))) == 0 &&
+        length(setsubtract([
+          "arn:aws:s3:::elasticbeanstalk-*-123456789012",
+          "arn:aws:s3:::elasticbeanstalk-*-123456789012/chatbotlab-${e}/*",
+          "arn:aws:s3:::elasticbeanstalk-*-123456789012/resources/*/chatbotlab-${e}/*",
+        ], flatten([st.Resource]))) == 0
       ])
     ])
-    error_message = "each boundary must allow reading the shared bucket's settings and setting access grants on its own application's keys"
+    error_message = "each boundary must allow reading the shared bucket's settings and writing its own application's keys, in this account's bucket"
+  }
+
+  assert {
+    condition = alltrue([
+      for e in ["production", "test"] : [
+        for st in jsondecode(aws_iam_policy.this["boundary-${e}"].policy).Statement : st
+        if st.Effect == "Allow" && anytrue([for a in flatten([st.Action]) : startswith(lower(a), "s3:putobject") && a != "s3:PutObject"])
+        ] == [{
+          Effect    = "Allow"
+          Action    = "s3:PutObjectAcl"
+          Resource  = "arn:aws:s3:::elasticbeanstalk-*-123456789012/resources/*/chatbotlab-${e}/*"
+          Condition = { "ForAnyValue:StringEquals" = { "aws:CalledVia" = "elasticbeanstalk.amazonaws.com" } }
+      }]
+    ])
+    error_message = "each boundary must allow s3:PutObjectAcl only on its own application's keys under resources/, and only through Elastic Beanstalk"
   }
 
   assert {
     condition = anytrue([
       for st in jsondecode(aws_iam_policy.this["boundary-production"].policy).Statement :
-      st.Effect == "Allow" && contains(flatten([st.Action]), "s3:PutObject*") &&
+      st.Effect == "Allow" && contains(flatten([st.Action]), "s3:PutObject") &&
       contains(flatten([st.Resource]), "arn:aws:s3:::elasticbeanstalk-*-123456789012/resources/environments/e-zkzmvdcb3g/*")
     ])
     error_message = "production's boundary must allow writing its own environment folder (the deployment manifest)"

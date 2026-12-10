@@ -1155,9 +1155,27 @@ def tag_keys_limited(cond):
     return bool(keys) and set(keys) <= ALLOWED_TAG_KEYS
 
 
-def tag_scope_problems(st, environment):
+# A boundary limits tag keys once, with this Deny, where an apply policy
+# repeats the list in each Allow (the same four lists were 600 of a
+# boundary's 6144 characters). The two say the same: an Allow that needs
+# every key sent to be in the list (ForAllValues:StringLike), or a Deny when
+# any key sent is outside it (ForAnyValue:StringNotLike). Checked with the
+# policy simulator: no tags sent and keys inside the list pass; one key
+# outside is an explicit deny.
+TAG_KEY_DENY_ACTIONS = ["autoscaling:*", "cloudformation:*", "ec2:*", "elasticloadbalancing:*"]
+
+
+def tag_key_deny(policy):
+    """The services whose tag keys `policy` limits with the Deny above."""
+    wanted = {"Effect": "Deny", "Action": TAG_KEY_DENY_ACTIONS, "Resource": "*",
+              "Condition": {"ForAnyValue:StringNotLike": {"aws:TagKeys": sorted(ALLOWED_TAG_KEYS)}}}
+    return {a.split(":")[0] for a in TAG_KEY_DENY_ACTIONS} if wanted in policy["Statement"] else set()
+
+
+def tag_scope_problems(st, environment, keys_denied=frozenset()):
     """Why an Allow statement on Resource "*" is not scoped to its own
-    environment's tags (empty when it is)."""
+    environment's tags (empty when it is). `keys_denied`: the services whose
+    tag keys the policy limits with a Deny (tag_key_deny)."""
     if st.get("Effect") != "Allow":
         return []
     cond = st.get("Condition", {})
@@ -1165,9 +1183,10 @@ def tag_scope_problems(st, environment):
     if "*" not in as_list(st.get("Resource", [])):
         return problems
     resource_tag = own_tags(cond, "ResourceTag", environment)
-    request_tag = own_tags(cond, "RequestTag", environment) and tag_keys_limited(cond)
     for action in as_list(st.get("Action", [])):
         service, _, verb = action.partition(":")
+        keys_limited = tag_keys_limited(cond) or service in keys_denied
+        request_tag = own_tags(cond, "RequestTag", environment) and keys_limited
         if service not in TAG_SCOPED_SERVICES or action in UNTAGGABLE_ACTIONS:
             continue
         if re.match(r"(Describe|Get|List)[A-Za-z]*\*?$", verb) and "*" != verb:
@@ -1177,7 +1196,7 @@ def tag_scope_problems(st, environment):
             tag_on_create = all(CREATE_ACTION_KEYS.get(t) and any(CREATE_ACTION_KEYS[t] in c for c in cond.values())
                                 for t in covered_tagging)
             both = resource_tag and own_tags(cond, "RequestTag", environment, ("StringEquals", "StringEqualsIfExists")) \
-                and tag_keys_limited(cond)
+                and keys_limited
             if not (both or (tag_on_create and request_tag)):
                 problems.append(f"'{action}' can tag ({', '.join(sorted(covered_tagging))}): needs aws:ResourceTag "
                                 f"and aws:RequestTag Environment = {environment}, Project = <PREFIX>, and aws:TagKeys "
@@ -1298,10 +1317,23 @@ for label, st, ok in (
 ):
     check(bool(tag_scope_problems(st, "test")) != ok,
           f"tag_scope_problems: fixture '{label}' should be {'accepted' if ok else 'refused'}")
+_deny = {"Effect": "Deny", "Action": TAG_KEY_DENY_ACTIONS, "Resource": "*",
+         "Condition": {"ForAnyValue:StringNotLike": {"aws:TagKeys": sorted(ALLOWED_TAG_KEYS)}}}
+_run = {"Effect": "Allow", "Action": "ec2:RunInstances", "Resource": "*", "Condition": _tags("RequestTag")}
+for label, policy_, st, ok in (
+    ("RunInstances without TagKeys, keys limited by the Deny", [_deny], _run, True),
+    ("the Deny with a longer key list", [{**_deny, "Condition": {"ForAnyValue:StringNotLike": {"aws:TagKeys": [*sorted(ALLOWED_TAG_KEYS), "Owner"]}}}], _run, False),
+    ("the Deny on fewer services", [{**_deny, "Action": ["autoscaling:*"]}], _run, False),
+    ("the Deny as an Allow", [{**_deny, "Effect": "Allow"}], _run, False),
+    ("the Deny does not cover CloudFront", [_deny], {**_run, "Action": "cloudfront:CreateDistribution"}, False),
+    ("the Deny does not replace own tags", [_deny], {**_run, "Condition": {}}, False),
+):
+    check(bool(tag_scope_problems(st, "test", tag_key_deny({"Statement": policy_}))) != ok,
+          f"tag_key_deny: fixture '{label}' should be {'accepted' if ok else 'refused'}")
 
 
 def is_service_wide_write(action):
-    service, _, verb = action.partition(":")
+    verb = action.partition(":")[2]
     return action == "*" or (verb.endswith("*") and not re.match(r"(Describe|Get|List|Check)", verb))
 
 
@@ -1497,8 +1529,10 @@ for name, policy in policies.items():
             continue
         for action in as_list(st.get("Action", [])):
             check(action not in ("*", "iam:*"), f"{fname}.json: '{action}' is never allowed")
-        for problem in tag_scope_problems(st, environment):
+        for problem in tag_scope_problems(st, environment, tag_key_deny(policy) if kind == "boundary" else frozenset()):
             check(False, f"{fname}.json: {problem}")
+        if kind == "boundary":
+            check("aws:TagKeys" not in json.dumps(st), f"{fname}.json: tag keys are limited once, by the Deny (tag_key_deny), not in an Allow")
         for problem in null_tag_problems(st, environment):
             check(False, f"{fname}.json: {problem}")
 
@@ -2121,6 +2155,8 @@ for name, policy in policies.items():
                   f"{fname}.json: must not change {target}")
     else:  # boundary: the most any role the stack creates can ever do
         own = sample_arns(environment)
+        check(tag_key_deny(policy), f"{fname}.json: must deny {TAG_KEY_DENY_ACTIONS} with a tag key outside {sorted(ALLOWED_TAG_KEYS)} "
+                                    "(ForAnyValue:StringNotLike aws:TagKeys)")
         for st in policy["Statement"]:
             if st.get("Effect") != "Allow":
                 continue
@@ -2226,17 +2262,36 @@ for name, policy in policies.items():
         # used when an administrator ran it, and nothing else in the bucket:
         # - the bucket's settings, read only (CloudTrail: GetBucketPolicy);
         # - the bucket's marker file, read only;
-        # - ACL writes on the application's own keys (the bundle copy under
-        #   _runtime/_versions/<application>/ carries a READ grant);
+        # - an ACL write on the application's own keys under resources/, and
+        #   only through Elastic Beanstalk (aws:CalledVia): every bundle copy
+        #   under _runtime/_versions/<application>/ in the bucket carries a
+        #   READ grant. Never directly: the bucket has no public-access block,
+        #   so a direct s3:PutObjectAcl could make a file public;
         # - the stack's own environment folder, by its id (the update wrote
         #   _runtime/versions/manifest_* there).
         _marker = f"{EB_BUCKET}/.elasticbeanstalk"
         _copy = f"{EB_BUCKET}/resources/environments/e-abc123/_runtime/_versions/<PREFIX>-{environment}/app-1"
+        _extensions = f"{EB_BUCKET}/resources/_runtime/_embedded_extensions/<PREFIX>-{environment}/0a1b"
+        _direct = {"Statement": [st for st in policy["Statement"] if not via_eb(st)]}
         for action, arn in (("s3:GetBucketPolicy", EB_BUCKET), ("s3:GetBucketLocation", EB_BUCKET), ("s3:ListBucket", EB_BUCKET),
                             ("s3:GetObject", _marker), ("s3:GetObjectAcl", _marker),
-                            *((a, k) for k in (_copy, own["eb-version"])
-                              for a in ("s3:GetObject", "s3:GetObjectAcl", "s3:PutObject", "s3:PutObjectAcl", "s3:DeleteObject"))):
-            check(allows(policy, action, arn), f"{fname}.json: a version deploy needs {action} on {arn}")
+                            *((a, k) for k in (_copy, own["eb-version"], _extensions)
+                              for a in ("s3:GetObject", "s3:GetObjectAcl", "s3:PutObject", "s3:DeleteObject"))):
+            check(allows(_direct, action, arn), f"{fname}.json: a version deploy needs {action} on {arn}")
+        check(any(via_eb(st) for st in matching(policy, "Allow", "s3:PutObjectAcl", _copy)),
+              f"{fname}.json: Elastic Beanstalk needs s3:PutObjectAcl on {_copy}: allow it with aws:CalledVia elasticbeanstalk.amazonaws.com")
+        check(not any(fnmatchcase("s3:putobjectacl", a.lower()) for st in _direct["Statement"] if st.get("Effect") == "Allow"
+                      for a in as_list(st["Action"])),
+              f"{fname}.json: s3:PutObjectAcl only through Elastic Beanstalk (aws:CalledVia), never directly")
+        # The account's bucket only, and the application's keys only where
+        # Elastic Beanstalk keeps them: <application>/ and, under resources/,
+        # a folder named after the application.
+        for key in (f"arn:aws:s3:::elasticbeanstalk-evil/<PREFIX>-{environment}/x",
+                    f"arn:aws:s3:::elasticbeanstalk-us-east-1-999999999999/<PREFIX>-{environment}/x",
+                    f"arn:aws:s3:::elasticbeanstalk-us-east-1-999999999999/resources/environments/e-abc123/_runtime/_versions/<PREFIX>-{environment}/x",
+                    f"{EB_BUCKET}/meetlab-v2/<PREFIX>-{environment}/x"):
+            for action in ("s3:GetObject", "s3:GetObjectAcl", "s3:PutObject", "s3:PutObjectAcl", "s3:DeleteObject"):
+                check(not allows(policy, action, key), f"{fname}.json: must not allow {action} on {key}")
         for action in ("s3:PutObject", "s3:PutObjectAcl", "s3:DeleteObject"):
             check(not allows(policy, action, _marker), f"{fname}.json: must not allow {action} on the shared marker file")
         for action in ("s3:PutBucketPolicy", "s3:DeleteBucketPolicy", "s3:DeleteBucket", "s3:PutBucketAcl", "s3:PutBucketPublicAccessBlock",
@@ -2247,8 +2302,8 @@ for name, policy in policies.items():
         _env_actions = ("s3:GetObject", "s3:GetObjectAcl", "s3:PutObject", "s3:PutObjectAcl", "s3:DeleteObject")
         if _own_id:
             for key in ("_runtime/versions/manifest_1", "_runtime/immutable_deployment_versions/manifest_1"):
-                for action in _env_actions:
-                    check(allows(policy, action, f"{_folder(_own_id)}/{key}"),
+                for action in set(_env_actions) - {"s3:PutObjectAcl"}:
+                    check(allows(_direct, action, f"{_folder(_own_id)}/{key}"),
                           f"{fname}.json: a version deploy needs {action} on {key} in its own environment folder {_own_id}")
         # Every other environment's folder, those that exist today and one
         # made later: only the manifest read above. A write there would
@@ -2263,7 +2318,8 @@ for name, policy in policies.items():
         # Exactly these places in the shared bucket, so a later edit cannot
         # widen one quietly: each needs a decision here.
         _shared = {
-            f"arn:aws:s3:::elasticbeanstalk-*/<PREFIX>-{environment}/*": None,  # the application's own keys
+            f"arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/<PREFIX>-{environment}/*": None,  # the application's own keys
+            f"arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/resources/*/<PREFIX>-{environment}/*": None,  # and its folders under resources/
             "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>": None,  # the bucket: bucket actions only apply
             "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/*/_runtime/versions/manifest_*": ["s3:GetObject"],
             "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/.elasticbeanstalk": ["s3:GetObject*"],
@@ -2278,8 +2334,8 @@ for name, policy in policies.items():
                 check(_shared.get(r) in (None, as_list(st["Action"])),
                       f"{fname}.json: '{r}' may only be allowed {_shared.get(r)}, in a statement of its own")
         _s3 = sorted({a for st in policy["Statement"] if st.get("Effect") == "Allow" for a in as_list(st["Action"]) if a.startswith("s3:")})
-        check(_s3 == ["s3:DeleteObject", "s3:GetBucket*", "s3:GetObject", "s3:GetObject*", "s3:ListBucket", "s3:PutObject*"],
-              f"{fname}.json: the S3 actions are object reads, writes and deletes, and bucket reads; got {_s3}")
+        check(_s3 == ["s3:DeleteObject", "s3:GetBucket*", "s3:GetObject", "s3:GetObject*", "s3:ListBucket", "s3:PutObject", "s3:PutObjectAcl"],
+              f"{fname}.json: the S3 actions are object reads, writes and deletes, bucket reads, and the one ACL write; got {_s3}")
         for action in ("iam:CreateRole", "iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:CreatePolicyVersion",
                        "iam:CreateUser", "iam:CreateAccessKey"):
             check(not allows(policy, action, "arn:aws:iam::<ACCOUNT_ID>:role/<PREFIX>-x"),
@@ -2297,19 +2353,34 @@ check(len({json.dumps(v) for v in live_statements.values()}) == 1 and all(len(v)
 # asks for no condition the old one did not. The Deny statements must stay
 # word for word.
 #
-# One condition may be added, because a service wildcard (ec2:*) also covers
-# the calls that set tags: the rule on tags that tag_scope_problems asks for.
-# It binds only a request that sends tags. Such a request must then use the
-# stack's tag keys and its own Environment and Project. So one thing the
-# baseline allows is refused now: a call on an own resource that sends
-# another key or another stack's Environment or Project (ec2:DeleteTags of
-# a key outside the list, cloudformation:UpdateStack with such a tag).
+# Three differences are deliberate, and each is spelled out here:
+# - Tag keys. The baseline lists the allowed keys in three Allows; the
+#   boundary has one Deny for them (tag_key_deny), which says the same for
+#   those three. It also binds the calls the baseline allowed by resource tag
+#   alone, and a service wildcard (ec2:*) covers the calls that set tags, so
+#   that Allow adds: tags sent, if any, carry the stack's own Environment and
+#   Project. So one thing the baseline allows is refused now: a call on an
+#   own resource that sends another key or another stack's Environment or
+#   Project (ec2:DeleteTags of a key outside the list,
+#   cloudformation:UpdateStack with such a tag).
+# - The shared bucket is named with the account, and the application's keys
+#   by where Elastic Beanstalk keeps them. The baseline's
+#   elasticbeanstalk-*/<PREFIX>-<env>/* matched any bucket whose name starts
+#   with elasticbeanstalk-, and any key with /<PREFIX>-<env>/ in it. Refused
+#   now: such keys in other buckets, and under another top-level folder.
+# - Nothing else: every other Deny stays word for word.
 BASELINE = TERRAFORM / "tests" / "boundary-baseline"
 
 
-def tag_rule(environment):
-    return {"StringEqualsIfExists": {"aws:RequestTag/Environment": environment, "aws:RequestTag/Project": "<PREFIX>"},
-            "ForAllValues:StringLike": {"aws:TagKeys": sorted(ALLOWED_TAG_KEYS)}}
+def baseline_differences(environment):
+    eb = "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>"
+    return {
+        "may_add": {"StringEqualsIfExists": {"aws:RequestTag/Environment": environment, "aws:RequestTag/Project": "<PREFIX>"}},
+        "replaced": {f"arn:aws:s3:::elasticbeanstalk-*/<PREFIX>-{environment}/*":
+                     [f"{eb}/<PREFIX>-{environment}/*", f"{eb}/resources/*/<PREFIX>-{environment}/*"]},
+        "added_denies": [{"Effect": "Deny", "Action": TAG_KEY_DENY_ACTIONS, "Resource": "*",
+                          "Condition": {"ForAnyValue:StringNotLike": {"aws:TagKeys": sorted(ALLOWED_TAG_KEYS)}}}],
+    }
 
 
 def covers(new, old):
@@ -2318,9 +2389,11 @@ def covers(new, old):
     return fnmatchcase(old.replace("*", "\0"), new)
 
 
-def taken_away(old, new, may_add={}):
+def taken_away(old, new, may_add={}, replaced={}, added_denies=()):
     """What `old` grants that `new` does not, and Deny statements that differ.
-    `may_add`: the conditions a new Allow may carry that the old one did not."""
+    `may_add`: the conditions a new Allow may carry that the old one did not.
+    `replaced`: an old resource pattern and the narrower ones that stand for it.
+    `added_denies`: the Deny statements `new` may have that `old` did not."""
     problems = []
     allows_ = [st for st in new["Statement"] if st.get("Effect") == "Allow"]
     for st in old["Statement"]:
@@ -2328,7 +2401,7 @@ def taken_away(old, new, may_add={}):
             continue
         cond = st.get("Condition", {})
         for action in as_list(st["Action"]):
-            for resource in as_list(st["Resource"]):
+            for resource in [r for old_r in as_list(st["Resource"]) for r in replaced.get(old_r, [old_r])]:
                 kept = any(
                     all(value in (cond.get(op, {}).get(key), may_add.get(op, {}).get(key))
                         for op, entries in n.get("Condition", {}).items() for key, value in entries.items())
@@ -2338,7 +2411,7 @@ def taken_away(old, new, may_add={}):
                 if not kept:
                     problems.append(f"no longer allows {action} on {resource}")
     denies_ = lambda p: sorted(json.dumps(st, sort_keys=True) for st in p["Statement"] if st.get("Effect") == "Deny")
-    if denies_(old) != denies_(new):
+    if denies_(old) != denies_({"Statement": [st for st in new["Statement"] if st not in added_denies]}):
         problems.append("the Deny statements changed")
     return problems
 
@@ -2348,7 +2421,9 @@ _old = {"Statement": [
      "Condition": {"StringEquals": {"aws:ResourceTag/Environment": "test"}}},
     {"Effect": "Allow", "Action": "s3:GetObject", "Resource": "arn:aws:s3:::<PREFIX>-test-*"},
     {"Effect": "Deny", "Action": "*", "Resource": "arn:aws:s3:::<PREFIX>-production-*"},
+    {"Effect": "Allow", "Action": "s3:PutObject", "Resource": "arn:aws:s3:::elasticbeanstalk-*/<PREFIX>-test/*"},
 ]}
+_diff = baseline_differences("test")
 _with = lambda i, **change: {"Statement": [{**st, **change} if n == i else st for n, st in enumerate(_old["Statement"])]}
 for label, new, ok in (
     ("the same policy", _old, True),
@@ -2360,20 +2435,24 @@ for label, new, ok in (
     ("an added condition", _with(1, Condition={"Bool": {"aws:ViaAWSService": "true"}}), False),
     ("another tag value", _with(0, Condition={"StringEquals": {"aws:ResourceTag/Environment": "production"}}), False),
     ("a dropped condition", {"Statement": [{k: v for k, v in _old["Statement"][0].items() if k != "Condition"}, *_old["Statement"][1:]]}, True),
-    ("a wider action with the tag rule", _with(0, Action="ec2:*", Condition={**_old["Statement"][0]["Condition"], **tag_rule("test")}), True),
-    ("the tag rule of another environment", _with(0, Condition={**_old["Statement"][0]["Condition"], **tag_rule("production")}), False),
-    ("a shorter list of tag keys", _with(0, Condition={**_old["Statement"][0]["Condition"], **tag_rule("test"),
-                                                        "ForAllValues:StringLike": {"aws:TagKeys": ["Name"]}}), False),
+    ("a wider action with own request tags", _with(0, Action="ec2:*", Condition={**_old["Statement"][0]["Condition"], **_diff["may_add"]}), True),
+    ("the request tags of another environment", _with(0, Condition={**_old["Statement"][0]["Condition"],
+                                                                     **baseline_differences("production")["may_add"]}), False),
+    ("the tag key Deny", {"Statement": [*_old["Statement"], *_diff["added_denies"]]}, True),
+    ("the tag key Deny with fewer keys", {"Statement": [*_old["Statement"], {**_diff["added_denies"][0], "Condition": {
+        "ForAnyValue:StringNotLike": {"aws:TagKeys": ["Name"]}}}]}, False),
+    ("the replaced pattern, both parts", _with(3, Resource=_diff["replaced"]["arn:aws:s3:::elasticbeanstalk-*/<PREFIX>-test/*"]), True),
+    ("the replaced pattern, one part", _with(3, Resource=_diff["replaced"]["arn:aws:s3:::elasticbeanstalk-*/<PREFIX>-test/*"][:1]), False),
     ("a wider Deny", _with(2, Resource="*"), False),
     ("an added Deny", {"Statement": [*_old["Statement"], {"Effect": "Deny", "Action": "s3:*", "Resource": "*"}]}, False),
 ):
-    check(bool(taken_away(_old, new, tag_rule("test"))) != ok, f"taken_away: fixture '{label}' should be {'accepted' if ok else 'refused'}")
+    check(bool(taken_away(_old, new, **_diff)) != ok, f"taken_away: fixture '{label}' should be {'accepted' if ok else 'refused'}")
 
 for env_name in ENVIRONMENTS:
     _text = (BASELINE / f"boundary-{env_name}.json").read_text() + (IAM / f"boundary-{env_name}.json").read_text()
     check("?" not in _text, f"boundary-{env_name}.json: covers() does not know the '?' wildcard")
     for problem in taken_away(json.loads((BASELINE / f"boundary-{env_name}.json").read_text()), policies[f"boundary-{env_name}"],
-                              tag_rule(env_name)):
+                              **baseline_differences(env_name)):
         check(False, f"boundary-{env_name}.json: {problem} (allowed by the boundary live on 2026-12-10)")
 
 # The boundary is mandatory: no switch turns it off.
