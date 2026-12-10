@@ -2177,7 +2177,9 @@ for name, policy in policies.items():
                        "ec2:RebootInstances", "ec2:TerminateInstances", "ec2:DeleteTags",
                        "elasticloadbalancing:ModifyTargetGroupAttributes", "elasticloadbalancing:AddListenerCertificates"):
             _arn = f"arn:aws:{action.split(':')[0]}:us-east-1:<ACCOUNT_ID>:awseb-e-abc123"
-            check(allows_tagged(policy, action, _arn, _own_tags), f"{fname}.json: must allow {action} on its own tagged resources")
+            # A call that sends no tags: the tag key Deny does not apply.
+            _no_tags_sent = {"Statement": [st for st in policy["Statement"] if "aws:TagKeys" not in json.dumps(st)]}
+            check(allows_tagged(_no_tags_sent, action, _arn, _own_tags), f"{fname}.json: must allow {action} on its own tagged resources")
             for label, tags in (("untagged", {}), ("another project's", {"Environment": environment, "Project": "meetlab"}),
                                 *((f"the {o} stack's", {"Environment": o, "Project": "<PREFIX>"}) for o in others)):
                 check(not allows_tagged(policy, action, _arn, tags), f"{fname}.json: must not allow {action} on {label} resources")
