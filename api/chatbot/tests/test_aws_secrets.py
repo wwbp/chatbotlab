@@ -314,3 +314,24 @@ def test_other_connection_errors_are_not_retried(monkeypatch, secret_id, code):
     with pytest.raises(error):
         wrapper.get_new_connection({"user": "chatbot_user", "password": "old"})
     assert len(attempts) == 1
+
+
+def test_another_login_never_comes_back_as_the_master(monkeypatch):
+    """Only the master's password rotates. A connection with its own login (the
+    SQL page's, limited to study data) that is refused stays refused: retrying
+    as the master would hand it every table."""
+    monkeypatch.setenv("DATABASE_SECRET_ID", DB_ID)
+    fake_secrets_manager(monkeypatch, [(DB_ID, json.dumps(DB_VALUES))] * 2)
+    aws_secrets.read(DB_ID)  # as at start
+    from django.db.backends.mysql import base as mysql
+
+    wrapper, attempts, error = wrapper_with(
+        monkeypatch,
+        [mysql.Database.OperationalError(1045, "Access denied"), "connection"],
+    )
+    wrapper.settings_dict["USER"] = "limited_login"
+
+    with pytest.raises(error):
+        wrapper.get_new_connection({"user": "limited_login", "password": "wrong"})
+    assert [a["user"] for a in attempts] == ["limited_login"]
+    assert wrapper.settings_dict["USER"] == "limited_login"
