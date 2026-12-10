@@ -3,7 +3,8 @@
 RDS rotates the password it keeps in Secrets Manager (every 7 days by
 default) and the old one stops working at once, while each process read it
 at start (aws_secrets.py). A connection refused with 1045 (access denied)
-reads the secret again and tries once more. Without DATABASE_SECRET_ID
+reads the secret again and tries once more, if its login is the master's.
+Without DATABASE_SECRET_ID
 (local development, CI) this is the stock backend.
 
 The "explorer" alias (the SQL page, settings.DATABASES) is also kept read-only
@@ -42,6 +43,11 @@ class DatabaseWrapper(base.DatabaseWrapper):
         except base.Database.OperationalError as err:
             secret_id = os.getenv("DATABASE_SECRET_ID")
             if not secret_id or err.args[0] != ACCESS_DENIED:
+                raise
+            # Only the master's password rotates. A connection with a login of
+            # its own stays refused: as the master it could read every table.
+            # (The name is read from the copy kept since start.)
+            if aws_secrets.read(secret_id)["username"] != self.settings_dict["USER"]:
                 raise
             aws_secrets.read.cache_clear()
             db = aws_secrets.read(secret_id)
