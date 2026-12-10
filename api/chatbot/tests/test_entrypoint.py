@@ -27,10 +27,12 @@ def test_expiry_runs_on_a_timer_beside_the_web_server(tmp_path):
     stubs = tmp_path / "bin"
     stubs.mkdir()
     # Every expiry run fails: the loop must carry on, and the web server too.
+    # So does making the SQL page's database login: the app still starts.
     _stub(
         stubs / "python",
         f'echo "python $*" >> {log}\n'
-        'case "$*" in *expire_database_access*) echo "expiry output"; exit 1;; esac',
+        'case "$*" in *expire_database_access*) echo "expiry output"; exit 1;; esac\n'
+        'case "$*" in *ensure_sql_page_login*) exit 1;; esac',
     )
     _stub(stubs / "sleep", f'echo "sleep $*" >> {log}\nexec {real_sleep} 0.3')
     web = f"echo web >> {log}; exec {real_sleep} 2; "
@@ -57,13 +59,16 @@ def test_expiry_runs_on_a_timer_beside_the_web_server(tmp_path):
     expiry = "python manage.py expire_database_access"
     # Start-up first, the web server next, and only then, after one interval of
     # 15 minutes, the first expiry run.
-    assert lines[:3] == [
+    assert lines[:4] == [
         "python manage.py migrate --noinput",
+        "python manage.py ensure_sql_page_login",
         "python manage.py collectstatic --noinput",
         "python manage.py load_bots",
     ]
-    assert sorted(lines[3:5]) == ["sleep 900", "web"]
-    assert lines[5] == expiry
+    assert "ensure_sql_page_login failed" in stderr
+    lines = lines[4:]
+    assert sorted(lines[:2]) == ["sleep 900", "web"]
+    assert lines[2] == expiry
     # A failed run is reported and the next one still happens.
     assert lines.count(expiry) >= 2
     assert {line for line in lines if line.startswith("sleep")} == {"sleep 900"}
