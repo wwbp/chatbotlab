@@ -570,3 +570,47 @@ def test_failed_save_leaves_an_address_another_active_user_has(
         _save(client, key, HOME)
 
     assert set(firewall.rules) == {HOME}
+
+
+# ── The user is deleted ──────────────────────────────────────────────────────
+
+
+def test_deleting_the_user_drops_the_login_and_closes_the_address(firewall, key):
+    user = _user("grace")
+    _save(_client(user), key)
+    assert firewall.rules and mysql_logins()
+
+    user.delete()
+
+    assert not firewall.rules
+    assert not mysql_logins()
+
+
+def test_deleting_the_user_on_the_admin_page_does_the_same(firewall, key):
+    user = _user("grace")
+    _save(_client(user), key)
+
+    response = _client(_user()).post(
+        f"/api/admin/auth/user/{user.pk}/delete/", {"post": "yes"}
+    )
+
+    assert response.status_code == 302
+    assert not User.objects.filter(pk=user.pk).exists()
+    assert not firewall.rules
+    assert not mysql_logins()
+
+
+def test_user_is_not_deleted_while_the_address_cannot_be_closed(firewall, key):
+    user = _user("grace")
+    _save(_client(user), key)
+    firewall.error = ClientError(
+        {"Error": {"Code": "RequestLimitExceeded", "Message": "slow down"}},
+        "RevokeSecurityGroupIngress",
+    )
+
+    with pytest.raises(ClientError):
+        user.delete()
+
+    # Nothing is left that no record stands for: all of it is still there.
+    assert DatabaseAccess.objects.filter(user=user).exists()
+    assert mysql_logins()

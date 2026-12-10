@@ -131,6 +131,17 @@ def test_address_no_active_record_uses_is_closed(grant, firewall):
     assert _usernames() == {"grace"}
 
 
+def test_login_no_active_record_stands_for_is_dropped(grant, firewall):
+    kept = grant("grace", OFFICE)
+    create_login("dbx_u999999", ["chatbot_conversation"])
+
+    output = _run()
+
+    assert mysql_logins() == {kept.login_name}
+    assert "dbx_u999999" in output
+    assert kept.login_name not in output
+
+
 def test_running_again_changes_and_prints_nothing(grant, firewall):
     grant("ada", HOME, expires_in=YESTERDAY)
     grant("grace", OFFICE)
