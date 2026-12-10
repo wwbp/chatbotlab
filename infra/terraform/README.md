@@ -439,9 +439,17 @@ Residual risks, accepted for now:
   call every Auto Scaling, CloudFormation, EC2 and load balancing action,
   but only on resources tagged with its own `Environment` and `Project`
   (Elastic Beanstalk drives these services with the caller's permissions,
-  and a list of verbs was one failed deploy per missing verb). One Deny
-  limits the tag keys such a call may send. `tests/check_workflows.py`
-  keeps each boundary 200 characters under IAM's 6144, and checks against
+  and a list of verbs was one failed deploy per missing verb). An action
+  that takes no tagged resource is not granted by this: the tag condition
+  cannot hold. So the role can now, on its own environment's resources,
+  also stop, start or reboot instances, change the stack directly
+  (change sets, stack policy), replace routes and instance profiles, and
+  retag them within the stack's keys. One Deny limits the tag keys such a
+  call may send. Another refuses the calls that take data or traffic out:
+  console output, the Windows password, launch template data, images,
+  snapshots, exports, traffic mirrors and VPC peering.
+  `tests/check_workflows.py`
+  keeps each boundary 100 characters under IAM's 6144, and checks against
   `tests/boundary-baseline/` (the boundaries live on 2026-12-10) that a
   change takes nothing away.
 - RDS actions that name a source (`CopyDBSnapshot`,
