@@ -223,32 +223,13 @@ variable "cutover_dns" {
 }
 
 # -----------------------------------------------------------------------
-# Database bastion (bastion.tf)
+# Database relay (relay.tf)
 # -----------------------------------------------------------------------
 
-variable "bastion_public_keys" {
-  description = "SSH public keys (one line each, as in id_ed25519.pub) of the people who may tunnel to the database. Empty: no bastion exists."
-  type        = list(string)
-  default     = []
-
-  validation {
-    condition = alltrue([
-      for k in var.bastion_public_keys :
-      can(regex("^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/=]+( [A-Za-z0-9@._-]+)?$", k))
-    ])
-    error_message = "Each entry must be one SSH PUBLIC key line: type, key, optional name (letters, digits, @ . _ -). Never a private key."
-  }
-}
-
-variable "bastion_allowed_cidrs" {
-  description = "The public addresses that may open SSH to the bastion, each as a single address: \"203.0.113.7/32\"."
-  type        = list(string)
-  default     = []
-
-  validation {
-    condition     = alltrue([for c in var.bastion_allowed_cidrs : can(cidrhost(c, 0)) && endswith(c, "/32")])
-    error_message = "Each entry must be one IPv4 address ending in /32. A range, or 0.0.0.0/0, would open SSH to strangers."
-  }
+variable "database_relay_enabled" {
+  description = "Create the database relay, so people the app's Database access page allows can reach the private database with their own SQL tool. Off: nothing of it exists."
+  type        = bool
+  default     = false
 }
 
 # -----------------------------------------------------------------------

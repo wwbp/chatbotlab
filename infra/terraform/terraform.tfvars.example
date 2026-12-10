@@ -66,7 +66,5 @@ eb_max_instances = 1
 # email_backend      = "chatbot.email_backend.SESBackend"
 # default_from_email = "ChatbotLab <no-reply@mylab.org>"
 
-# Database access with a SQL tool (bastion.tf; docs: "Database access with a SQL tool").
-# Empty key list: no bastion exists.
-# bastion_public_keys   = ["ssh-ed25519 AAAA... name@laptop"]
-# bastion_allowed_cidrs = ["203.0.113.7/32"]
+# Database access with a SQL tool (relay.tf; docs: "Database access with a SQL tool").
+# database_relay_enabled = true
