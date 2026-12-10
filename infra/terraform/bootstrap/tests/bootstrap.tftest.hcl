@@ -365,3 +365,171 @@ run "boundaries_allow_a_version_deploy_in_the_shared_bucket" {
     error_message = "production's boundary must allow writing its own environment folder (the deployment manifest)"
   }
 }
+
+# --- The CloudTrail trail (cloudtrail.tf) ------------------------------------
+
+run "trail_records_management_events_in_every_region" {
+  command = plan
+
+  assert {
+    condition     = aws_cloudtrail.management.name == "chatbotlab-management-events" && aws_cloudtrail.management.s3_bucket_name == "chatbotlab-cloudtrail-123456789012"
+    error_message = "one trail, <prefix>-management-events, writing to <prefix>-cloudtrail-<account>"
+  }
+
+  assert {
+    condition     = aws_cloudtrail.management.is_multi_region_trail && aws_cloudtrail.management.include_global_service_events && aws_cloudtrail.management.enable_logging
+    error_message = "the trail is on, covers every region, and includes global services (IAM, STS, CloudFront)"
+  }
+
+  assert {
+    condition     = aws_cloudtrail.management.enable_log_file_validation
+    error_message = "log file validation is on: a changed or deleted log file can be detected"
+  }
+
+  assert {
+    condition = (length(aws_cloudtrail.management.event_selector) == 1
+      && aws_cloudtrail.management.event_selector[0].include_management_events
+      && aws_cloudtrail.management.event_selector[0].read_write_type == "All"
+    && length(aws_cloudtrail.management.event_selector[0].data_resource) == 0)
+    error_message = "management events, read and write, and no data events"
+  }
+
+  assert {
+    condition     = length(aws_cloudtrail.management.advanced_event_selector) == 0 && length(aws_cloudtrail.management.insight_selector) == 0
+    error_message = "no advanced selectors and no Insights: both can cost money"
+  }
+
+  assert {
+    condition     = aws_cloudtrail.management.cloud_watch_logs_group_arn == null && aws_cloudtrail.management.kms_key_id == null
+    error_message = "no CloudWatch Logs delivery and no KMS key of our own"
+  }
+}
+
+run "trail_bucket_is_private_encrypted_and_keeps_90_days" {
+  command = plan
+
+  assert {
+    condition = (aws_s3_bucket_public_access_block.cloudtrail.bucket == "chatbotlab-cloudtrail-123456789012"
+      && aws_s3_bucket_public_access_block.cloudtrail.block_public_acls
+      && aws_s3_bucket_public_access_block.cloudtrail.block_public_policy
+      && aws_s3_bucket_public_access_block.cloudtrail.ignore_public_acls
+    && aws_s3_bucket_public_access_block.cloudtrail.restrict_public_buckets)
+    error_message = "all four public access blocks are on"
+  }
+
+  assert {
+    condition = (aws_s3_bucket_server_side_encryption_configuration.cloudtrail.bucket == "chatbotlab-cloudtrail-123456789012"
+    && one(one(aws_s3_bucket_server_side_encryption_configuration.cloudtrail.rule).apply_server_side_encryption_by_default).sse_algorithm == "AES256")
+    error_message = "encrypted with S3's own keys (AES256)"
+  }
+
+  assert {
+    condition = (aws_s3_bucket_lifecycle_configuration.cloudtrail.bucket == "chatbotlab-cloudtrail-123456789012"
+      && length(aws_s3_bucket_lifecycle_configuration.cloudtrail.rule) == 1
+      && aws_s3_bucket_lifecycle_configuration.cloudtrail.rule[0].status == "Enabled"
+      && aws_s3_bucket_lifecycle_configuration.cloudtrail.rule[0].filter[0].prefix == ""
+    && aws_s3_bucket_lifecycle_configuration.cloudtrail.rule[0].expiration[0].days == 90)
+    error_message = "one rule, on, for every object: expire after 90 days"
+  }
+
+  assert {
+    condition     = aws_s3_bucket.cloudtrail.force_destroy != true
+    error_message = "Terraform must not be able to delete a bucket that still holds logs"
+  }
+}
+
+run "trail_bucket_policy_lets_only_this_trail_write" {
+  command = plan
+
+  assert {
+    condition     = aws_s3_bucket_policy.cloudtrail.bucket == "chatbotlab-cloudtrail-123456789012"
+    error_message = "the policy is on the trail's bucket"
+  }
+
+  assert {
+    condition = [for st in jsondecode(aws_s3_bucket_policy.cloudtrail.policy).Statement : st if st.Effect == "Allow"] == [
+      {
+        Sid       = "CloudTrailChecksTheBucket"
+        Effect    = "Allow"
+        Principal = { Service = "cloudtrail.amazonaws.com" }
+        Action    = "s3:GetBucketAcl"
+        Resource  = "arn:aws:s3:::chatbotlab-cloudtrail-123456789012"
+        Condition = { StringEquals = { "aws:SourceArn" = "arn:aws:cloudtrail:us-east-1:123456789012:trail/chatbotlab-management-events" } }
+      },
+      {
+        Sid       = "CloudTrailWritesLogs"
+        Effect    = "Allow"
+        Principal = { Service = "cloudtrail.amazonaws.com" }
+        Action    = "s3:PutObject"
+        Resource  = "arn:aws:s3:::chatbotlab-cloudtrail-123456789012/AWSLogs/123456789012/*"
+        Condition = { StringEquals = {
+          "aws:SourceArn" = "arn:aws:cloudtrail:us-east-1:123456789012:trail/chatbotlab-management-events"
+          "s3:x-amz-acl"  = "bucket-owner-full-control"
+        } }
+      },
+    ]
+    error_message = "the only grants: CloudTrail, for this one trail (aws:SourceArn), may check the bucket and write under AWSLogs/<account>/"
+  }
+
+  assert {
+    condition = anytrue([for st in jsondecode(aws_s3_bucket_policy.cloudtrail.policy).Statement :
+      st.Effect == "Deny" && st.Principal == "*" && st.Action == "s3:*"
+      && st.Resource == ["arn:aws:s3:::chatbotlab-cloudtrail-123456789012", "arn:aws:s3:::chatbotlab-cloudtrail-123456789012/*"]
+      && st.Condition == { Bool = { "aws:SecureTransport" = "false" } }
+    ])
+    error_message = "every request without TLS is denied, on the bucket and its objects"
+  }
+
+  # The legacy deploy role holds AmazonS3FullAccess, and several repositories'
+  # workflows can assume it.
+  assert {
+    condition = anytrue([for st in jsondecode(aws_s3_bucket_policy.cloudtrail.policy).Statement :
+      st.Effect == "Deny" && st.Principal == "*" && st.Action == "s3:*"
+      && st.Resource == ["arn:aws:s3:::chatbotlab-cloudtrail-123456789012", "arn:aws:s3:::chatbotlab-cloudtrail-123456789012/*"]
+      && st.Condition == { ArnLike = { "aws:PrincipalArn" = [
+        "arn:aws:iam::123456789012:role/chatbotlab-*",
+        "arn:aws:iam::123456789012:role/github-actions-service-acc",
+      ] } }
+    ])
+    error_message = "the roles GitHub Actions and the application use are denied everything on the bucket"
+  }
+}
+
+# The apply roles, and the roles they create (capped by the boundaries), must
+# not be able to stop the trail or change its bucket.
+run "our_roles_cannot_reach_the_trail" {
+  command = plan
+
+  assert {
+    condition = alltrue(flatten([for p in aws_iam_policy.this : [
+      for st in jsondecode(p.policy).Statement : [
+        for a in flatten([st.Action]) : a == "cloudtrail:LookupEvents" || (a != "*" && !startswith(lower(a), "cloudtrail:"))
+      ] if st.Effect == "Allow"
+    ]]))
+    error_message = "no policy in bootstrap/iam/ may allow a CloudTrail action (but LookupEvents) or every action"
+  }
+
+  # Each Resource pattern is read as a regular expression (* matches anything).
+  assert {
+    condition = alltrue(flatten([for p in aws_iam_policy.this : [
+      for st in jsondecode(p.policy).Statement : [
+        for r in flatten([st.Resource]) : alltrue([
+          for arn in ["arn:aws:s3:::${aws_s3_bucket.cloudtrail.bucket}", "arn:aws:s3:::${aws_s3_bucket.cloudtrail.bucket}/AWSLogs/x"] :
+          !can(regex("^${replace(r, "*", ".*")}$", arn))
+        ])
+      ] if st.Effect == "Allow" && anytrue([for a in flatten([st.Action]) : startswith(a, "s3:") && a != "s3:ListAllMyBuckets"])
+    ]]))
+    error_message = "no policy in bootstrap/iam/ may allow an S3 action on the trail's bucket: keep its name outside <prefix>-<env>-*"
+  }
+
+  assert {
+    condition     = !contains(keys(aws_s3_bucket.cloudtrail.tags), "Environment") && !contains(keys(aws_cloudtrail.management.tags), "Environment")
+    error_message = "no Environment tag: the apply roles' tag-based grants must not match the trail or its bucket"
+  }
+
+  assert {
+    condition = alltrue([for t in [aws_s3_bucket.cloudtrail.tags, aws_cloudtrail.management.tags] :
+    tomap(t) == tomap({ Project = "chatbotlab", Purpose = "cloudtrail", ManagedBy = "bootstrap" })])
+    error_message = "tagged Project, Purpose and ManagedBy=bootstrap, like the policy check"
+  }
+}
