@@ -128,7 +128,7 @@
         "logs:DescribeLogStreams",
         "logs:PutLogEvents",
         "s3:DeleteObject",
-        "s3:GetBucketLocation",
+        "s3:GetBucket*",
         "s3:GetObject*",
         "s3:ListBucket",
         "s3:PutObject",
@@ -141,8 +141,10 @@
         "arn:aws:elasticbeanstalk:*::solutionstack/*",
         "arn:aws:elasticbeanstalk:*::platform/*",
         "arn:aws:s3:::<PREFIX>-production-*",
-        "arn:aws:s3:::elasticbeanstalk-*/<PREFIX>-production/*",
+        "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/<PREFIX>-production/*",
+        "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/resources/*/<PREFIX>-production/*",
         "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>",
+        "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/resources/environments/e-zkzmvdcb3g/*",
         "arn:aws:logs:*:*:log-group:/aws/elasticbeanstalk/<PREFIX>-production-*",
         "arn:aws:secretsmanager:*:<ACCOUNT_ID>:secret:<PREFIX>-production/*",
         "arn:aws:ses:*:<ACCOUNT_ID>:identity/<SES_FROM_DOMAIN>",
@@ -153,6 +155,21 @@
       "Effect": "Allow",
       "Action": "s3:GetObject",
       "Resource": "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/*/_runtime/versions/manifest_*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "s3:GetObject*",
+      "Resource": "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/.elasticbeanstalk"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "s3:PutObjectAcl",
+      "Resource": "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/resources/*/<PREFIX>-production/*",
+      "Condition": {
+        "ForAnyValue:StringEquals": {
+          "aws:CalledVia": "elasticbeanstalk.amazonaws.com"
+        }
+      }
     },
     {
       "Effect": "Allow",
