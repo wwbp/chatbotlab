@@ -317,6 +317,24 @@ Before this change, Terraform state held the database password, a generated ``SE
          | while read -r id; do aws s3api delete-object --bucket "$BUCKET" --key "$KEY" --version-id "$id"; done
 
 
+Database access with a SQL tool
+-------------------------------
+
+The database is private. A researcher who wants their own SQL tool (a VS Code extension, DBeaver, a data tool) connects through the bastion (``infra/terraform/bastion.tf``): a small public server that only carries an SSH tunnel to the database.
+
+**To give someone access**, add two lines to the environment's ``.tfvars`` file and run ``deploy-infrastructure.yml`` (plan, then apply):
+
+.. code-block:: hcl
+
+   bastion_public_keys   = ["ssh-ed25519 AAAA... name@laptop"]   # their PUBLIC key (ssh-keygen -t ed25519, the .pub file)
+   bastion_allowed_cidrs = ["203.0.113.7/32"]                     # their public IP address
+
+With no keys listed, no bastion exists. A changed address updates one firewall rule. A changed key list rebuilds the bastion in about a minute: its address stays, its SSH host key changes, so tools ask to trust it again. Neither restarts the application or the database.
+
+**In the tool's connection settings:** SSH host: the ``bastion_host`` Terraform output; SSH user: ``tunnel``; SSH key: their private key file; database host: the database endpoint; port: 3306; and their database login.
+
+**Limits.** A key can forward to the database port and nothing else: the ``tunnel`` user has no shell, and the bastion has no AWS permissions. SSH is open only to the listed addresses. Give each person their own read-only database login (``CREATE USER ... ; GRANT SELECT ON <database>.* TO ...``, run once by an administrator through the tunnel), so a tool cannot change study data. A heavy query competes with live chats on the same database.
+
 Security configuration
 -----------------------
 
