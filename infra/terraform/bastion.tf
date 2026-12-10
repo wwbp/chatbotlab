@@ -93,6 +93,10 @@ resource "aws_instance" "bastion" {
       PasswordAuthentication no
       AllowTcpForwarding local
       PermitOpen ${aws_db_instance.main.address}:3306
+      AllowStreamLocalForwarding no
+      PermitListen none
+      PermitTunnel no
+      GatewayPorts no
       AllowAgentForwarding no
       X11Forwarding no
       PermitTTY no
