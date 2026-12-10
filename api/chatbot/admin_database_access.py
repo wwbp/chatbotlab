@@ -185,7 +185,6 @@ def database_access_view(request):
             ("Database name", database["NAME"]),
             ("Username", access.login_name if access else "shown once you save"),
             ("Password", "shown once, when the login is made"),
-            ("Encryption (SSL/TLS)", "required, without checking the host name"),
         ),
     )
     return TemplateResponse(request, "admin/database_access.html", context)

@@ -9,7 +9,6 @@ the username pattern or is the name of an existing table.
 import re
 import secrets
 
-from django.conf import settings
 from django.db import connection
 
 HOST = "%"
@@ -47,16 +46,13 @@ def create_login(username: str, tables: list[str]) -> str:
     _check_tables(tables)
     user = connection.ops.quote_name(username)
     password = secrets.token_urlsafe(32)
-    # Tests turn TLS off: their database server may not offer it.
-    require = "SSL" if getattr(settings, "DB_LOGIN_REQUIRE_SSL", True) else "NONE"
     drop_login(username)
     with connection.cursor() as cursor:
         # The driver (mysqlclient) escapes and quotes the parameters itself, so
         # the server receives the password as a string literal in the statement.
-        cursor.execute(
-            f"CREATE USER {user}@%s IDENTIFIED BY %s REQUIRE {require}",
-            [HOST, password],
-        )
+        # No REQUIRE SSL: logins are reached only through the SSH tunnel, inside
+        # the private network. Add it back if they ever become reachable without it.
+        cursor.execute(f"CREATE USER {user}@%s IDENTIFIED BY %s", [HOST, password])
         _grant(cursor, username, tables)
     return password
 
