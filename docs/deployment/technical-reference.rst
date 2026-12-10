@@ -320,13 +320,17 @@ Before this change, Terraform state held the database password, a generated ``SE
 Database access with a SQL tool
 -------------------------------
 
-The database is private. A researcher who wants their own SQL tool (a VS Code extension, DBeaver, a data tool) connects through the relay (``infra/terraform/relay.tf``): a small public server that forwards the MySQL port to the database and does nothing else. It has no SSH and no AWS permissions.
+The database is private. A researcher who wants their own SQL tool (a VS Code extension, DBeaver, a data tool) connects through the bastion (``infra/terraform/bastion.tf``): a small public server that carries SSH tunnels to the database and does nothing else. Everything between the laptop and the bastion is encrypted by SSH.
 
-Set ``database_relay_enabled = true`` in the environment's ``.tfvars`` file and run ``deploy-infrastructure.yml`` (plan, then apply). That does not restart the application or the database. The ``database_relay_host`` output is the host a tool connects to, on port 3306.
+Set ``database_bastion_enabled = true`` in the environment's ``.tfvars`` file and run ``deploy-infrastructure.yml`` (plan, then apply). That does not restart the application or the database. The ``database_bastion_host`` output is the SSH host for a tool's "SSH tunnel" settings; the SSH user is ``tunnel``.
 
-A new relay is reachable by nobody: Terraform declares no inbound rule. The app's "Database access" admin page adds and removes single addresses on the relay's security group, and creates each person's read-only database login; the instance role may change rules on that one group only (``relay.tf``). Because Terraform does not manage those rules, an apply never removes them.
+Who may use it is decided in the app's "Database access" admin page, not in Terraform:
 
-**Limits.** The address list and the password are the guards, so logins require an encrypted connection. The relay's address is not in the database's certificate, so a tool must be set to require encryption without verifying the host name. A heavy query competes with live chats on the same database.
+- **Addresses.** The app adds and removes single addresses on the bastion's security group; the instance role may change rules on that one group only. Terraform declares no inbound rule, so a new bastion is reachable by nobody and an apply never removes the app's rules.
+- **Keys.** At every sign-in the bastion asks the app for the current public keys (``/api/db-access/keys/``; public keys only, so the request carries no secret). If the app is down, nobody signs in.
+- **Limits.** ``sshd`` on the bastion, not the key list, limits a key to forwarding to the database port: no shell, no other destination. The bastion has no AWS permissions.
+
+Each person also needs their own read-only database login, which the same page creates. A heavy query competes with live chats on the same database.
 
 Security configuration
 -----------------------

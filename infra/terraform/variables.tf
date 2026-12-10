@@ -223,11 +223,11 @@ variable "cutover_dns" {
 }
 
 # -----------------------------------------------------------------------
-# Database relay (relay.tf)
+# Database bastion (bastion.tf)
 # -----------------------------------------------------------------------
 
-variable "database_relay_enabled" {
-  description = "Create the database relay, so people the app's Database access page allows can reach the private database with their own SQL tool. Off: nothing of it exists."
+variable "database_bastion_enabled" {
+  description = "Create the database bastion, so people the app's Database access page allows can reach the private database with their own SQL tool through an SSH tunnel. Off: nothing of it exists."
   type        = bool
   default     = false
 }

@@ -124,11 +124,11 @@ resource "aws_security_group" "database" {
     }
   }
 
-  # A person's SQL tool through the relay (relay.tf), only while it exists.
+  # A person's SSH tunnel through the bastion (bastion.tf), only while it exists.
   dynamic "ingress" {
-    for_each = aws_security_group.relay
+    for_each = aws_security_group.bastion
     content {
-      description     = "MySQL port from the database relay"
+      description     = "MySQL port from the database bastion, for SSH tunnels"
       from_port       = 3306
       to_port         = 3306
       protocol        = "tcp"
