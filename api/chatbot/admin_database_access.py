@@ -55,16 +55,21 @@ def exportable_tables(request):
 
 
 def release_address(access, ip):
-    """Close the bastion to `ip`, unless another active record connects from it."""
+    """Close the bastion to `ip`, unless another active record connects from it.
+    Returns whether it was closed."""
     others = DatabaseAccess.objects.active().exclude(pk=access.pk)
-    if not others.filter(ip=ip).exists():
-        db_firewall.disallow(ip)
+    if others.filter(ip=ip).exists():
+        return False
+    db_firewall.disallow(ip)
+    return True
 
 
 def remove(access):
-    release_address(access, access.ip)
+    """Returns whether the address was closed (see release_address)."""
+    closed = release_address(access, access.ip)
     db_logins.drop_login(access.login_name)
     access.delete()
+    return closed
 
 
 def _fingerprint(public_key):
