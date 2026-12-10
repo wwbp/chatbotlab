@@ -27,13 +27,20 @@ waf_enabled = true
 # next apply create and validate the certificate; the name moves to this
 # stack only with cutover_dns = true (docs/deployment/data-migration.rst,
 # step 11: the old distribution must give up the alias first).
-domain_name = ""
-cutover_dns = false
+domain_name = "bot.wwbp.org"
+cutover_dns = true
 
 # Where invite and password-reset links point, and an allowed CORS/CSRF origin.
 # Set apart from domain_name: moving the bot.wwbp.org alias to this stack's
 # CloudFront is a cutover step, and the alias cannot be on two distributions.
 site_url = "https://bot.wwbp.org"
+
+# The migration window (docs/deployment/data-migration.rst, steps 5 to 10).
+# Was open on 2026-12-08: the final snapshot's encrypted copy is restored privately into this
+# stack and the new app is held at 0 instances. Closed again in step 10.
+migration_window          = false
+migration_source_snapshot = "chatbotlab-production-migration-source-20261208-2102"
+migration_freeze_time     = "2026-12-08T21:00:27Z"
 
 # The SSH tunnel server for the "Database access" admin page
 # (docs/deployment/technical-reference.rst, "Database access with a SQL tool").
