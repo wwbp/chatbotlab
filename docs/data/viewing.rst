@@ -40,6 +40,19 @@ On the lists themselves, the sidebar filters are:
 The search box on Conversations takes an exact conversation ID or the start of
 a participant ID. Dates are in UTC.
 
+SQL queries
+-----------
+
+For questions the lists and filters cannot answer, write SQL in the browser at
+``https://<your-domain>/api/admin/explorer/``. For now it is open to
+superusers only, because it can read every table in the database, not only
+participant data; the **Data viewer** role gets it once the page has its own
+database login limited to the study-data tables. You can run a query, save it
+for later and download the result as CSV (with the formula escaping described
+in :doc:`exporting`) or JSON. The page is read-only: it runs on a database
+connection that refuses every change, so a query cannot add, edit or delete
+anything. It keeps a log of who ran what. :doc:`schema` lists the tables.
+
 Export options
 --------------
 

@@ -20,6 +20,9 @@ from django.conf.urls.static import static
 from django.contrib import admin
 from django.contrib.auth import views as auth_views
 from django.urls import include, path
+from explorer.assistant.urls import assistant_urls
+from explorer.ee.urls import ee_urls
+from explorer.urls import urlpatterns as explorer_urls
 
 from chatbot.staff_auth import StaffPasswordResetConfirmView, StaffPasswordResetView
 
@@ -31,6 +34,15 @@ admin.site.site_header = admin.site.site_title = "ChatbotLab"
 _branding = {"extra_context": {"site_header": "ChatbotLab", "site_title": "ChatbotLab"}}
 
 urlpatterns = [
+    # The SQL page (docs/data/viewing.rst): ahead of the admin's catch-all, and
+    # under /api/admin/ so the access log records it. Without the package's
+    # assistant pages (they would send table samples to OpenAI with this
+    # site's OPENAI_API_KEY) and its connection pages (any staff user could add
+    # or upload a database).
+    path(
+        "api/admin/explorer/",
+        include([u for u in explorer_urls if u not in assistant_urls + ee_urls]),
+    ),
     path("api/admin/", admin.site.urls),
     path(
         "api/auth/password_reset/",
