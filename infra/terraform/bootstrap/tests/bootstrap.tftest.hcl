@@ -517,7 +517,7 @@ run "our_roles_cannot_reach_the_trail" {
           for arn in ["arn:aws:s3:::${aws_s3_bucket.cloudtrail.bucket}", "arn:aws:s3:::${aws_s3_bucket.cloudtrail.bucket}/AWSLogs/x"] :
           !can(regex("^${replace(r, "*", ".*")}$", arn))
         ])
-      ] if st.Effect == "Allow" && anytrue([for a in flatten([st.Action]) : startswith(a, "s3:") && a != "s3:ListAllMyBuckets"])
+      ] if st.Effect == "Allow" && anytrue([for a in flatten([try(st.Action, [])]) : startswith(a, "s3:") && a != "s3:ListAllMyBuckets"])
     ]]))
     error_message = "no policy in bootstrap/iam/ may allow an S3 action on the trail's bucket: keep its name outside <prefix>-<env>-*"
   }
