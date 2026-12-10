@@ -1,3 +1,4 @@
+import hmac
 import json
 import os
 from pathlib import Path
@@ -270,6 +271,17 @@ DATABASES["explorer"] = {
         "multi_statements": False,
     },
     "TEST": {"MIRROR": "default"},
+}
+# A database login for the SQL page that can SELECT from the study-data tables
+# only. `manage.py ensure_sql_page_login` makes it at start (entrypoint.sh).
+# Its password is worked out from SECRET_KEY: nothing new to store, every app
+# server gets the same one, and it changes when SECRET_KEY does. The name is
+# not the Database access page's per-person pattern (dbx_u<user id>).
+SQL_PAGE_LOGIN = {
+    "USER": "dbx_sqlpage",
+    "PASSWORD": hmac.new(
+        SECRET_KEY.encode(), b"explorer-db-login", "sha256"
+    ).hexdigest(),
 }
 # The explorer's migration 0024 creates its connection row from these two.
 EXPLORER_CONNECTIONS = {"Study data": "explorer"}

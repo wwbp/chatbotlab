@@ -57,6 +57,20 @@ def create_login(username: str, tables: list[str]) -> str:
     return password
 
 
+def ensure_login(username: str, password: str, tables: list[str]) -> None:
+    """Make the login if there is none, give it this password and let it SELECT
+    from exactly `tables`. Safe to repeat."""
+    _check_username(username)
+    _check_tables(tables)
+    user = connection.ops.quote_name(username)
+    with connection.cursor() as cursor:
+        cursor.execute(f"CREATE USER IF NOT EXISTS {user}@%s", [HOST])
+        cursor.execute(f"ALTER USER {user}@%s IDENTIFIED BY %s", [HOST, password])
+    # ponytail: between its REVOKE and GRANTs (milliseconds, at app start) a
+    # query as this login is refused; revoke only the surplus if that matters.
+    set_tables(username, tables)
+
+
 def set_tables(username: str, tables: list[str]) -> None:
     """Make an existing login able to SELECT from exactly `tables`. Its password
     stays; open sessions lose the tables taken away."""
