@@ -21,63 +21,27 @@
         "StringEquals": {
           "aws:RequestTag/Environment": "test",
           "aws:RequestTag/Project": "<PREFIX>"
-        },
-        "ForAllValues:StringLike": {
-          "aws:TagKeys": [
-            "Environment",
-            "ManagedBy",
-            "Name",
-            "Project",
-            "Purpose",
-            "Tier",
-            "aws:cloudformation:*",
-            "elasticbeanstalk:*"
-          ]
         }
       }
     },
     {
       "Effect": "Allow",
       "Action": [
-        "autoscaling:Attach*",
-        "autoscaling:Delete*",
-        "autoscaling:Detach*",
-        "autoscaling:Put*",
-        "autoscaling:Resume*",
-        "autoscaling:Set*",
-        "autoscaling:Suspend*",
-        "autoscaling:Terminate*",
-        "autoscaling:Update*",
-        "cloudformation:CancelUpdateStack",
-        "cloudformation:ContinueUpdateRollback",
-        "cloudformation:De*",
-        "cloudformation:Get*",
-        "cloudformation:List*",
-        "cloudformation:SignalResource",
-        "cloudformation:Update*",
+        "autoscaling:*",
+        "cloudformation:*",
         "cloudfront:CreateInvalidation",
-        "ec2:Associate*",
-        "ec2:Attach*",
-        "ec2:Authorize*",
-        "ec2:CreateRoute",
-        "ec2:Delete*",
-        "ec2:Detach*",
-        "ec2:Disassociate*",
-        "ec2:Modify*",
-        "ec2:Revoke*",
-        "ec2:Terminate*",
-        "elasticloadbalancing:Delete*",
-        "elasticloadbalancing:Deregister*",
-        "elasticloadbalancing:Modify*",
-        "elasticloadbalancing:Register*",
-        "elasticloadbalancing:Remove*",
-        "elasticloadbalancing:Set*"
+        "ec2:*",
+        "elasticloadbalancing:*"
       ],
       "Resource": "*",
       "Condition": {
         "StringEquals": {
           "aws:ResourceTag/Environment": "test",
           "aws:ResourceTag/Project": "<PREFIX>"
+        },
+        "StringEqualsIfExists": {
+          "aws:RequestTag/Environment": "test",
+          "aws:RequestTag/Project": "<PREFIX>"
         }
       }
     },
@@ -96,18 +60,6 @@
             "Create*",
             "RunInstances"
           ]
-        },
-        "ForAllValues:StringLike": {
-          "aws:TagKeys": [
-            "Environment",
-            "ManagedBy",
-            "Name",
-            "Project",
-            "Purpose",
-            "Tier",
-            "aws:cloudformation:*",
-            "elasticbeanstalk:*"
-          ]
         }
       }
     },
@@ -122,18 +74,6 @@
         },
         "StringLike": {
           "elasticloadbalancing:CreateAction": "Create*"
-        },
-        "ForAllValues:StringLike": {
-          "aws:TagKeys": [
-            "Environment",
-            "ManagedBy",
-            "Name",
-            "Project",
-            "Purpose",
-            "Tier",
-            "aws:cloudformation:*",
-            "elasticbeanstalk:*"
-          ]
         }
       }
     },
@@ -188,7 +128,7 @@
         "logs:DescribeLogStreams",
         "logs:PutLogEvents",
         "s3:DeleteObject",
-        "s3:GetBucketLocation",
+        "s3:GetBucket*",
         "s3:GetObject*",
         "s3:ListBucket",
         "s3:PutObject",
@@ -197,10 +137,10 @@
       "Resource": [
         "arn:aws:elasticbeanstalk:*:*:application/<PREFIX>-test",
         "arn:aws:elasticbeanstalk:*:*:*/<PREFIX>-test/*",
-        "arn:aws:elasticbeanstalk:*::solutionstack/*",
-        "arn:aws:elasticbeanstalk:*::platform/*",
+        "arn:aws:elasticbeanstalk:*::*",
         "arn:aws:s3:::<PREFIX>-test-*",
-        "arn:aws:s3:::elasticbeanstalk-*/<PREFIX>-test/*",
+        "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/<PREFIX>-test/*",
+        "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/resources/*/<PREFIX>-test/*",
         "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>",
         "arn:aws:logs:*:*:log-group:/aws/elasticbeanstalk/<PREFIX>-test-*",
         "arn:aws:secretsmanager:*:<ACCOUNT_ID>:secret:<PREFIX>-test/*"
@@ -210,6 +150,21 @@
       "Effect": "Allow",
       "Action": "s3:GetObject",
       "Resource": "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/*/_runtime/versions/manifest_*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "s3:GetObject*",
+      "Resource": "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/.elasticbeanstalk"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "s3:PutObjectAcl",
+      "Resource": "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/resources/*/<PREFIX>-test/*",
+      "Condition": {
+        "ForAnyValue:StringEquals": {
+          "aws:CalledVia": "elasticbeanstalk.amazonaws.com"
+        }
+      }
     },
     {
       "Effect": "Allow",
@@ -238,6 +193,42 @@
         "rds:Describe*"
       ],
       "Resource": "*"
+    },
+    {
+      "Effect": "Deny",
+      "Action": [
+        "ec2:CreateI*",
+        "ec2:CreateSn*",
+        "ec2:CreateTr*",
+        "ec2:CreateVpcP*",
+        "ec2:Export*",
+        "ec2:Get*"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Effect": "Deny",
+      "Action": [
+        "autoscaling:*",
+        "cloudformation:*",
+        "ec2:*",
+        "elasticloadbalancing:*"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringNotLike": {
+          "aws:TagKeys": [
+            "Environment",
+            "ManagedBy",
+            "Name",
+            "Project",
+            "Purpose",
+            "Tier",
+            "aws:cloudformation:*",
+            "elasticbeanstalk:*"
+          ]
+        }
+      }
     },
     {
       "Effect": "Deny",
