@@ -114,7 +114,7 @@ output "migration_runner" {
   value       = local.migration_runner
 }
 
-output "bastion_host" {
-  description = "The bastion's public address (SSH user: tunnel), for a SQL tool's SSH tunnel settings. Null when no bastion exists."
+output "database_bastion_host" {
+  description = "The bastion's public address: the SSH host in a researcher's SQL tool (user: tunnel). Null when no bastion exists."
   value       = one(aws_eip.bastion[*].public_ip)
 }
