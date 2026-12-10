@@ -1,13 +1,17 @@
 import secrets
 
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.core.exceptions import FieldDoesNotExist, ValidationError
 from django.db import models
+from django.utils import timezone
 from simple_history.models import HistoricalRecords
 
-# Edit history (who changed what, field by field) is kept only on the
-# configuration researchers edit: Bot, Persona, ModerationSettings and
-# SurveyIngestToken. Participant-written models (Conversation, Utterance,
+from .services.db_keys import clean_public_key
+
+# Edit history (who changed what, field by field) is kept only on what staff
+# edit: Bot, Persona, ModerationSettings, SurveyIngestToken and
+# DatabaseAccess. Participant-written models (Conversation, Utterance,
 # Keystroke, SurveyResponse) deliberately have none: a history row per write
 # would double the largest tables. Avatar is left out for the same reason —
 # AvatarDetailAPIView saves per-conversation Avatar rows on participant
@@ -857,3 +861,65 @@ class AccessLog(models.Model):
 
     def __str__(self):
         return f"{self.username} {self.action} {self.path} at {self.timestamp}"
+
+
+class DatabaseAccessQuerySet(models.QuerySet):
+    def active(self):
+        """
+        Records that open the bastion now: not expired, and the user is active
+        and still holds the right (directly, through a group, or as superuser).
+        Taking the right away or deactivating the user is enough to shut them out.
+        """
+        holders = get_user_model().objects.with_perm("chatbot.use_database_access")
+        return self.filter(expires_at__gt=timezone.now(), user__in=holders)
+
+
+class DatabaseAccess(models.Model):
+    """
+    A researcher's way into the database with their own SQL tool: the SSH
+    public key and the address the bastion accepts them from, until expires_at.
+
+    The record alone opens nothing: see DatabaseAccessQuerySet.active.
+    """
+
+    objects = DatabaseAccessQuerySet.as_manager()
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="database_access",
+    )
+    public_key = models.TextField(
+        help_text="Your SSH public key: the one line in the file ending in .pub."
+    )
+    ip = models.GenericIPAddressField(
+        protocol="IPv4", help_text="The address you connect from."
+    )
+    expires_at = models.DateTimeField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    history = HistoricalRecords(excluded_fields=["created_at", "updated_at"])
+
+    class Meta:
+        verbose_name_plural = "Database access"
+        permissions = [
+            (
+                "use_database_access",
+                "Can connect to the database with their own SQL tool",
+            )
+        ]
+
+    def __str__(self):
+        return f"Database access for {self.user}"
+
+    def clean(self):
+        # Forms call this, so a key that is not one cannot be saved through them.
+        try:
+            self.public_key = clean_public_key(self.public_key)
+        except ValueError as error:
+            raise ValidationError({"public_key": str(error)}) from None
+
+    @property
+    def login_name(self):
+        """The user's MySQL login (services/db_logins.py)."""
+        return f"dbx_u{self.user_id}"
