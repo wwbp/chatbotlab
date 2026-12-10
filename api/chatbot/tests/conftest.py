@@ -12,8 +12,10 @@ import uuid
 from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import MySQLdb
 import pytest
 from django.contrib.auth.models import Permission, User
+from django.db import connection
 from django.utils import timezone
 
 from chatbot.models import Bot, Conversation, DatabaseAccess, Model
@@ -146,3 +148,72 @@ def make_access(db, ssh_keygen):
         return DatabaseAccess.objects.create(user=user, **{**defaults, **kwargs})
 
     return _make
+
+
+class FakeEC2:
+    """boto3's EC2 client for the bastion's security group, kept in memory:
+    address -> rule description. Set `error` to make every call fail."""
+
+    def __init__(self):
+        self.rules = {}
+        self.error = None
+
+    def _address(self, IpPermissions):
+        if self.error:
+            raise self.error
+        (ip_range,) = IpPermissions[0]["IpRanges"]
+        return ip_range["CidrIp"].removesuffix("/32"), ip_range.get("Description")
+
+    def authorize_security_group_ingress(self, GroupId, IpPermissions):
+        address, description = self._address(IpPermissions)
+        self.rules.setdefault(address, description)
+
+    def revoke_security_group_ingress(self, GroupId, IpPermissions):
+        address, _ = self._address(IpPermissions)
+        self.rules.pop(address, None)
+
+    def describe_security_groups(self, GroupIds):
+        if self.error:
+            raise self.error
+        ranges = [{"CidrIp": f"{address}/32"} for address in self.rules]
+        rule = {"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22, "IpRanges": ranges}
+        return {"SecurityGroups": [{"IpPermissions": [rule]}]}
+
+
+@pytest.fixture
+def firewall(monkeypatch):
+    """Database access switched on, with a FakeEC2 in place of AWS."""
+    fake = FakeEC2()
+    monkeypatch.setenv("DB_BASTION_SECURITY_GROUP_ID", "sg-0bastion")
+    monkeypatch.setattr("chatbot.services.db_firewall._client", lambda: fake)
+    return fake
+
+
+def mysql_logins():
+    """The names of the MySQL logins db_logins has made."""
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT User FROM mysql.user WHERE User LIKE %s", ["dbx\\_%"])
+        return {name for (name,) in cursor.fetchall()}
+
+
+@pytest.fixture
+def real_logins(settings):
+    """Lets db_logins make real MySQL logins (no TLS needed) and drops them
+    afterwards. CREATE USER commits, so the test needs transaction=True."""
+    settings.DB_LOGIN_REQUIRE_SSL = False
+    yield
+    for name in mysql_logins():
+        with connection.cursor() as cursor:
+            cursor.execute("DROP USER IF EXISTS %s@%s", [name, "%"])
+
+
+def connect_as(username, password):
+    """A new connection as a MySQL login, to the server and database Django uses."""
+    database = connection.settings_dict
+    return MySQLdb.connect(
+        host=database["HOST"],
+        port=int(database["PORT"] or 3306),
+        user=username,
+        password=password,
+        database=database["NAME"],
+    )

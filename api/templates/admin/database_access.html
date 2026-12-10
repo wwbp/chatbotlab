@@ -1,0 +1,78 @@
+{% extends "admin/base_site.html" %}
+{% block breadcrumbs %}
+<div class="breadcrumbs"><a href="{% url 'admin:index' %}">Home</a> &rsaquo; Database access</div>
+{% endblock %}
+{% block content %}
+<div id="content-main" class="database-access">
+  {% if not enabled %}
+  <p>Database access is not set up on this deployment.</p>
+  {% else %}
+  <p class="help">
+    Connect your own SQL tool to the database, read-only, through an SSH
+    tunnel. Register the SSH public key and the address you connect from; both
+    are accepted for {{ days }} days, and saving again renews them.
+  </p>
+
+  {% if error %}<p class="errornote">{{ error }}</p>{% endif %}
+  {% if notice %}<ul class="messagelist"><li class="success">{{ notice }}</li></ul>{% endif %}
+
+  {% if password %}
+  <div class="module">
+    <h2>Your database password</h2>
+    <p>
+      Copy it now: it is shown this once and is not kept anywhere.
+      If you lose it, ask for a new one below.
+    </p>
+    <p><code id="password">{{ password }}</code></p>
+  </div>
+  {% endif %}
+
+  {% if access %}
+  <div class="module">
+    <h2>Your access</h2>
+    <table>
+      <tr><th scope="row">Address</th><td>{{ access.ip }}</td></tr>
+      <tr><th scope="row">SSH key</th><td>{{ fingerprint }}</td></tr>
+      <tr>
+        <th scope="row">Accepted until</th>
+        <td>{{ access.expires_at|date:"Y-m-d" }}{% if expired %} (expired: save again to renew){% endif %}</td>
+      </tr>
+    </table>
+  </div>
+  {% endif %}
+
+  <form method="post">
+    {% csrf_token %}
+    {{ form.non_field_errors }}
+    {% for field in form %}
+    <div class="form-row">
+      {{ field.errors }}
+      <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+      {{ field }}
+      <div class="help">{{ field.help_text }}</div>
+    </div>
+    {% endfor %}
+    <button type="submit" name="action" value="save" class="button default">{% if access %}Save and renew{% else %}Save{% endif %}</button>
+  </form>
+
+  {% if access %}
+  <form method="post">
+    {% csrf_token %}
+    <p>
+      <button type="submit" name="action" value="new_password" class="button">New password</button>
+      <button type="submit" name="action" value="remove" class="button">Remove my access</button>
+    </p>
+  </form>
+  {% endif %}
+
+  <div class="module">
+    <h2>Connection details for your SQL tool</h2>
+    <table>
+      {% for name, value in details %}
+      <tr><th scope="row">{{ name }}</th><td>{{ value }}</td></tr>
+      {% endfor %}
+    </table>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}
