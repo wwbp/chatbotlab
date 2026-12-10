@@ -373,6 +373,22 @@ resource "aws_elastic_beanstalk_environment" "chatbot_api" {
     }
   }
 
+  # ----- Database access page ------------------------------------------------
+  # Only where a bastion exists (bastion.tf): the group whose inbound rules
+  # the app manages, and the address the page shows as the SSH host. Without
+  # them the page says database access is not set up.
+  dynamic "setting" {
+    for_each = var.database_bastion_enabled ? {
+      DB_BASTION_SECURITY_GROUP_ID = aws_security_group.bastion[0].id
+      DB_BASTION_HOST              = aws_eip.bastion[0].public_ip
+    } : {}
+    content {
+      namespace = "aws:elasticbeanstalk:application:environment"
+      name      = setting.key
+      value     = setting.value
+    }
+  }
+
   # ----- Admin panel ---------------------------------------------------------
   # api/entrypoint.sh runs `manage.py createsuperuser --noinput` on every
   # container start while DJANGO_SUPERUSER_PASSWORD is set (an existing user

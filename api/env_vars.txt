@@ -2,6 +2,7 @@
 # chatbot/tests/test_env_vars.py keeps this list in step with the code.
 # infra/terraform/tests/env_parity.tftest.hcl checks that Terraform sets each
 # one for production, except the names marked "unset:", with the reason.
+# "optional:" marks a name Terraform sets only when a feature is turned on.
 ALLOWED_HOSTS
 ANTHROPIC_API_KEY              unset: a secret; read from Secrets Manager (APP_SECRET_ID), never an EB setting
 APP_SECRET_ID
@@ -21,8 +22,8 @@ DATABASE_PASSWORD              unset: from the RDS-managed secret (DATABASE_SECR
 DATABASE_PORT
 DATABASE_SECRET_ID
 DATABASE_USER                  unset: as DATABASE_PASSWORD; the secret holds the username
-DB_BASTION_HOST                unset: as DB_BASTION_SECURITY_GROUP_ID; the SSH host the Database access page shows
-DB_BASTION_SECURITY_GROUP_ID  unset: set by Terraform only once the bastion wiring lands; empty means database access is off
+DB_BASTION_HOST                optional: set by Terraform only where a bastion exists (database_bastion_enabled); the SSH host the Database access page shows
+DB_BASTION_SECURITY_GROUP_ID   optional: as DB_BASTION_HOST; the group whose inbound rules the page manages; missing means database access is off
 DEBUG
 DEFAULT_FROM_EMAIL
 DJANGO_SETTINGS_MODULE         unset: manage.py, asgi.py and wsgi.py set it

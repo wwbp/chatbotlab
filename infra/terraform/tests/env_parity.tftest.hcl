@@ -42,7 +42,7 @@ run "production_sets_every_name_the_app_reads" {
       regexall("(?m)^[A-Z][A-Z0-9_]*", file("../../api/env_vars.txt")),
       setunion(
         nonsensitive([for s in aws_elastic_beanstalk_environment.chatbot_api.setting : s.name if s.namespace == "aws:elasticbeanstalk:application:environment"]),
-        flatten(regexall("(?m)^([A-Z][A-Z0-9_]*)\\s+unset:", file("../../api/env_vars.txt"))),
+        flatten(regexall("(?m)^([A-Z][A-Z0-9_]*)\\s+(?:unset|optional):", file("../../api/env_vars.txt"))),
       ),
     )) == 0
     error_message = "Production must set every name in api/env_vars.txt, or the file must mark it 'unset:' with the reason. Missing: ${join(", ", setsubtract(regexall("(?m)^[A-Z][A-Z0-9_]*", file("../../api/env_vars.txt")), setunion(nonsensitive([for s in aws_elastic_beanstalk_environment.chatbot_api.setting : s.name]), flatten(regexall("(?m)^([A-Z][A-Z0-9_]*)\\s+unset:", file("../../api/env_vars.txt"))))))}"
@@ -209,5 +209,47 @@ run "production_scales_from_one_to_three" {
       if s.namespace == "aws:autoscaling:asg" && contains(["MinSize", "MaxSize"], s.name)
     ])
     error_message = "Production's auto-scaling group must run 1 to 3 instances."
+  }
+}
+
+# The Database access page (api/chatbot/admin_database_access.py) is on only
+# where a bastion exists: its two settings are marked "optional:" in
+# api/env_vars.txt and set only then. An empty or missing group id means off.
+run "no_bastion_settings_without_a_bastion" {
+  command = plan
+
+  assert {
+    condition = length(setintersection(
+      nonsensitive([for s in aws_elastic_beanstalk_environment.chatbot_api.setting : s.name]),
+      ["DB_BASTION_SECURITY_GROUP_ID", "DB_BASTION_HOST"],
+    )) == 0
+    error_message = "Without a bastion the app must not be told of one."
+  }
+}
+
+run "bastion_settings_reach_the_app" {
+  command = plan
+
+  variables {
+    database_bastion_enabled = true
+  }
+
+  override_resource {
+    target          = aws_security_group.bastion
+    override_during = plan
+    values          = { id = "sg-0bastion", arn = "arn:aws:ec2:us-east-1:123456789012:security-group/sg-0bastion" }
+  }
+  override_resource {
+    target          = aws_eip.bastion
+    override_during = plan
+    values          = { public_ip = "203.0.113.50" }
+  }
+
+  assert {
+    condition = alltrue([
+      for name, value in { DB_BASTION_SECURITY_GROUP_ID = "sg-0bastion", DB_BASTION_HOST = "203.0.113.50" } :
+      lookup(nonsensitive({ for s in aws_elastic_beanstalk_environment.chatbot_api.setting : s.name => s.value if s.namespace == "aws:elasticbeanstalk:application:environment" }), name, "") == value
+    ])
+    error_message = "With a bastion, the app gets its security group id and its address."
   }
 }
