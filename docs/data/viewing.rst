@@ -61,7 +61,10 @@ public key, check the address you connect from and save: the page shows the
 connection details and, once, the password of a personal read-only database
 login. That login can read only the participant-data tables you may export.
 Your key and address are accepted for 30 days; save again to renew, ask for a
-new password if you lose it, or remove your access when you are done.
+new password if you lose it, or remove your access when you are done. Access
+ends when the 30 days run out or an administrator takes the permission away:
+your key is refused at once, and your address and database login are removed
+within about 15 minutes.
 
 Export options
 --------------
