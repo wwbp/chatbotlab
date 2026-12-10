@@ -2,8 +2,8 @@
 Tests for the SQL page (django-sql-explorer at /api/admin/explorer/).
 
 SQL against the study data in the browser. Three things must hold: only
-superusers get in (for now), nobody but a superuser gets a row from outside the
-study-data tables, and nothing typed there can change data.
+superusers and Data viewers get in, nobody but a superuser gets a row from
+outside the study-data tables, and nothing typed there can change data.
 
 The page has two connections (settings.DATABASES):
   - "explorer", the default: a database login that can read the study-data
@@ -15,10 +15,12 @@ second one is refused for anyone else where it gives out a cursor
 (chatbotlab/db/base.py), whatever page asked.
 
 Coverage:
-  - anonymous, plain staff, Config editors and Data viewers are refused
+  - anonymous, plain staff and Config editors are refused; so is a user who
+    may export only some of the participant data, or is inactive or not staff
+  - a Data viewer gets in and reads study data
   - a superuser reads study data on the default connection and every table on
     the other; downloads as CSV; the access log records it; every page opens
-  - someone who is not a superuser, on every page that runs SQL or lists
+  - a Data viewer, on every page that runs SQL or lists
     tables: refused (403) when the request names the all-tables connection or
     a query saved on it, and no row of auth_user is in the answer; the same
     request from a superuser does show the row
@@ -40,7 +42,7 @@ from contextlib import contextmanager
 import pytest
 from django.apps import apps
 from django.conf import settings
-from django.contrib.auth.models import Group, User
+from django.contrib.auth.models import Group, Permission, User
 from django.core.exceptions import PermissionDenied
 from django.core.management import call_command
 from django.db import DatabaseError, connections
@@ -108,11 +110,7 @@ def superuser():
 
 
 @pytest.fixture
-def viewer(monkeypatch):
-    """Someone who is not a superuser, let into the page. (Nobody like that
-    gets in yet; the rules below must hold before anyone does.)"""
-    for name in ("EXPLORER_PERMISSION_VIEW", "EXPLORER_PERMISSION_CHANGE"):
-        monkeypatch.setattr(app_settings, name, lambda request: request.user.is_staff)
+def viewer():
     return _client("Data viewer")
 
 
@@ -170,9 +168,32 @@ def test_anonymous_is_refused():
     _assert_refused(Client())
 
 
-@pytest.mark.parametrize("group", [None, "Config editor", "Data viewer"])
-def test_staff_who_are_not_superusers_are_refused(group):
+@pytest.mark.parametrize("group", [None, "Config editor"])
+def test_staff_without_the_data_viewer_role_are_refused(group):
     _assert_refused(_client(group))
+
+
+def test_some_of_the_participant_data_is_not_enough():
+    """The rule of the exports: the page reads all four tables, so the user
+    must be allowed to export all four."""
+    client = _client()
+    user = User.objects.get(pk=client.session["_auth_user_id"])
+    codenames = ["view_conversation", "view_utterance", "view_keystroke"]
+    user.user_permissions.set(Permission.objects.filter(codename__in=codenames))
+    _assert_refused(client)
+
+
+@pytest.mark.parametrize("fields", [{"is_active": False}, {"is_staff": False}])
+def test_data_viewer_who_is_inactive_or_not_staff_is_refused(fields):
+    client = _client("Data viewer")
+    User.objects.filter(pk=client.session["_auth_user_id"]).update(**fields)
+    _assert_refused(client)
+
+
+def test_data_viewer_opens_the_pages(viewer):
+    pages = ("", "new/", "play/", "logs/", "favorites/", f"schema/{_id(STUDY)}")
+    for page in pages:
+        assert viewer.get(EXPLORER + page).status_code == 200, page
 
 
 def test_superuser_runs_and_downloads_a_select(superuser):
