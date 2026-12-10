@@ -74,10 +74,11 @@ jobs:
       - name: Install dependencies
         run: cd api && pipenv install --dev
 
+      # WITH GRANT OPTION: test_db_logins.py grants SELECT to the logins it makes.
       - name: Grant test DB privileges
         run: |
           mysql -h 127.0.0.1 -u root -pci_root \
-            -e "GRANT ALL PRIVILEGES ON *.* TO 'ci_user'@'%'; FLUSH PRIVILEGES;"
+            -e "GRANT ALL PRIVILEGES ON *.* TO 'ci_user'@'%' WITH GRANT OPTION; FLUSH PRIVILEGES;"
 
       - name: Run tests
         env:

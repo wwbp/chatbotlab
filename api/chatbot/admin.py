@@ -25,6 +25,9 @@ from django.utils.html import format_html, format_html_join
 from django.utils.http import urlencode
 from django.utils.safestring import mark_safe
 from django.utils.timezone import localtime
+from explorer import admin as explorer_admin  # noqa: F401 (registers its models)
+from explorer.exporters import CSVExporter
+from explorer.models import DatabaseConnection, ExplorerValue, Query
 from import_export import resources
 from import_export.admin import ExportMixin
 from import_export.fields import Field
@@ -344,6 +347,19 @@ class FormulaSafeResource(resources.ModelResource):
         ):
             value = "'" + value
         return value
+
+
+class FormulaSafeCSVExporter(CSVExporter):
+    """The SQL page's CSV download (settings.EXPLORER_DATA_EXPORTERS), with the
+    same rule. Its rows hold database values, so a number is not a str."""
+
+    def _get_output(self, res, **kwargs):
+        for row in res.data:
+            row[:] = [
+                "'" + v if isinstance(v, str) and FORMULA_START.match(v) else v
+                for v in row
+            ]
+        return super()._get_output(res, **kwargs)
 
 
 class DataExportMixin(FormulaSafeExportMixin):
@@ -2191,3 +2207,10 @@ class UserAdmin(BaseUserAdmin):
 
     def has_superuser_permission(self, request):
         return request.user.is_superuser
+
+
+# django-sql-explorer's own admin pages are not used. Saved queries are managed
+# on the SQL page (/api/admin/explorer/), and a connection added in the admin
+# would be a database outside the read-only "explorer" alias.
+for _model in (DatabaseConnection, ExplorerValue, Query):
+    admin.site.unregister(_model)

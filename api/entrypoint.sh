@@ -22,6 +22,20 @@ if [ -n "$DJANGO_SUPERUSER_PASSWORD" ]; then
     --email "${DJANGO_SUPERUSER_EMAIL:-admin@example.com}" || true
 fi
 
+# Database access: every 15 minutes, take away the firewall rules and database
+# logins of access that expired or was withdrawn. In the background, so it can
+# neither delay the web server nor stop it; the first run is one interval after
+# start, and a run that fails is reported and tried again at the next. Every
+# app server runs it: the command is safe to repeat. Output goes to the
+# container's log. (Lowercase: not an environment variable.)
+expire_every_seconds=900
+(
+  while sleep "$expire_every_seconds"; do
+    python manage.py expire_database_access ||
+      echo "expire_database_access failed (exit $?); trying again in ${expire_every_seconds}s" >&2
+  done
+) &
+
 echo "Starting Gunicorn..."
 # Finally, run the command passed in the Dockerfile CMD or via `docker run`
 exec "$@"

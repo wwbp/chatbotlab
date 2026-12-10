@@ -3,12 +3,14 @@ import logging
 
 from django.core.cache import cache
 from django.db import connection
-from django.http import JsonResponse
+from django.http import HttpResponse, JsonResponse
 from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_GET
 
+from .models import DatabaseAccess
 from .services.post_processing import (
     _DEFAULT_BOT_CONFIG,
     calculate_typing_delays,
@@ -63,6 +65,24 @@ def health_ready(request):
     return JsonResponse(
         {"status": "ok" if ok else "unavailable", "checks": checks},
         status=200 if ok else 503,
+    )
+
+
+@require_GET
+def db_access_keys(request):
+    """
+    The SSH public keys the database bastion trusts now, one per line.
+
+    No login: the bastion's sshd asks at every sign-in and has no credentials,
+    and public keys are public. Nothing else goes in the body: no names, no
+    addresses. Not in the access log (access_log.classify): it is not staff
+    activity.
+    """
+    keys = DatabaseAccess.objects.active().values_list("public_key", flat=True)
+    return HttpResponse(
+        "".join(f"{key}\n" for key in keys),
+        content_type="text/plain",
+        headers={"Cache-Control": "no-store"},
     )
 
 

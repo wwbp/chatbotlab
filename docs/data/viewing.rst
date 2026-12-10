@@ -40,6 +40,32 @@ On the lists themselves, the sidebar filters are:
 The search box on Conversations takes an exact conversation ID or the start of
 a participant ID. Dates are in UTC.
 
+SQL queries
+-----------
+
+For questions the lists and filters cannot answer, write SQL in the browser at
+``https://<your-domain>/api/admin/explorer/``. For now it is open to
+superusers only, because it can read every table in the database, not only
+participant data; the **Data viewer** role gets it once the page has its own
+database login limited to the study-data tables. You can run a query, save it
+for later and download the result as CSV (with the formula escaping described
+in :doc:`exporting`) or JSON. The page is read-only: it runs on a database
+connection that refuses every change, so a query cannot add, edit or delete
+anything. It keeps a log of who ran what. :doc:`schema` lists the tables.
+
+To use your own SQL tool instead (a VS Code extension, DBeaver, R or Python),
+open **Database access** in the admin. It is listed for people an
+administrator has given the "Can connect to the database with their own SQL
+tool" permission, on deployments that have a database bastion. Paste your SSH
+public key, check the address you connect from and save: the page shows the
+connection details and, once, the password of a personal read-only database
+login. That login can read only the participant-data tables you may export.
+Your key and address are accepted for 30 days; save again to renew, ask for a
+new password if you lose it, or remove your access when you are done. Access
+ends when the 30 days run out or an administrator takes the permission away:
+your key is refused at once, and your address and database login are removed
+within about 15 minutes.
+
 Export options
 --------------
 

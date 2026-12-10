@@ -65,3 +65,6 @@ eb_max_instances = 1
 # site_url           = "https://chatbot.mylab.org"
 # email_backend      = "chatbot.email_backend.SESBackend"
 # default_from_email = "ChatbotLab <no-reply@mylab.org>"
+
+# Database access with a SQL tool (bastion.tf; docs: "Database access with a SQL tool").
+# database_bastion_enabled = true

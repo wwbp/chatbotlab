@@ -33,6 +33,7 @@ django-storages = {extras = ["s3"], version = ">=1.14,<4.0"}
 # asks for >=0.3.1, so without a floor here a re-lock can drop back to a
 # vulnerable release. Enforced by test_dependency_security.py.
 sqlparse = ">=0.6.0,<1.0"
+django-sql-explorer = "==5.3.1"
 
 [requires]
 python_version = "3.12"

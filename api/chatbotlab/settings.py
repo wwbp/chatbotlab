@@ -124,6 +124,7 @@ INSTALLED_APPS = [
     "import_export",
     "storages",
     "simple_history",
+    "explorer",
 ]
 
 # Without this, import_export lets any staff user export any model with an
@@ -253,6 +254,40 @@ DATABASES = {
         "CONN_HEALTH_CHECKS": True,
     },
 }
+
+# The SQL page (django-sql-explorer, /api/admin/explorer/) runs what staff type
+# on this second connection to the same database. It is read-only: the session
+# starts read-only, chatbotlab/db/base.py sets it again before every statement,
+# and one query cannot carry two statements (mysqlclient allows that unless
+# told not to). The page keeps its own tables (saved queries, its log) through
+# "default". Tests use the one test database (chatbot/tests/test_sql_explorer.py).
+DATABASES["explorer"] = {
+    **DATABASES["default"],
+    # What a query leaves in its session (variables, locks) ends with the request.
+    "CONN_MAX_AGE": 0,
+    "OPTIONS": {
+        "init_command": "SET SESSION TRANSACTION READ ONLY",
+        "multi_statements": False,
+    },
+    "TEST": {"MIRROR": "default"},
+}
+# The explorer's migration 0024 creates its connection row from these two.
+EXPLORER_CONNECTIONS = {"Study data": "explorer"}
+EXPLORER_DEFAULT_CONNECTION = "explorer"
+# Superusers only. The alias uses the app's own database login, so the page can
+# read every table: sessions, password hashes, survey ingest tokens. Data
+# viewers get it once it has a login limited to the study-data tables.
+EXPLORER_PERMISSION_VIEW = EXPLORER_PERMISSION_CHANGE = lambda request: (
+    request.user.is_active and request.user.is_superuser
+)
+# CSV with the admin exports' formula escaping, and JSON. Not the package's
+# Excel exporter, which it adds by itself when xlsxwriter is installed.
+EXPLORER_DATA_EXPORTERS = [
+    ("csv", "chatbot.admin.FormulaSafeCSVExporter"),
+    ("json", "explorer.exporters.JSONExporter"),
+]
+# On by default: usage statistics posted to the package author's server.
+EXPLORER_ENABLE_ANONYMOUS_STATS = False
 
 
 # Password validation

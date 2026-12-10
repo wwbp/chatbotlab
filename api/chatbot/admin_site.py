@@ -32,6 +32,7 @@ GROUPS = (
             "chatbot.SurveyResponse",
             "chatbot.Keystroke",
             "chatbot.Avatar",
+            "chatbot.DatabaseAccess",  # a page too
         ),
     ),
     ("Oversight", "oversight", ("chatbot.AccessLog", "auth.User", "auth.Group")),
@@ -42,10 +43,15 @@ class ChatbotLabAdminSite(admin.AdminSite):
     def get_urls(self):
         # Imported here: it needs the models, and this module loads before
         # the app registry is ready.
-        from . import admin_studies
+        from . import admin_database_access, admin_studies
 
         # Ahead of Django's own patterns, which end in a catch-all.
         return [
+            path(
+                "database-access/",
+                self.admin_view(admin_database_access.database_access_view),
+                name="database_access",
+            ),
             path(
                 "studies/", self.admin_view(admin_studies.studies_view), name="studies"
             ),
@@ -72,15 +78,25 @@ class ChatbotLabAdminSite(admin.AdminSite):
             for m in app["models"]
         }
         # The Studies page summarises conversations, so it is listed for
-        # whoever may view those (the same check studies_view makes).
-        if request.user.has_perm("chatbot.view_conversation"):
-            models["chatbot.Studies"] = {
-                "name": "Studies",
-                "object_name": "Studies",
-                "admin_url": reverse("admin:studies", current_app=self.name),
-                "add_url": None,
-                "view_only": True,
-            }
+        # whoever may view those (the same check studies_view makes); the
+        # Database access page for whoever holds its right.
+        for name, object_name, url_name, perm in (
+            ("Studies", "Studies", "studies", "chatbot.view_conversation"),
+            (
+                "Database access",
+                "DatabaseAccess",
+                "database_access",
+                "chatbot.use_database_access",
+            ),
+        ):
+            if request.user.has_perm(perm):
+                models[f"chatbot.{object_name}"] = {
+                    "name": name,
+                    "object_name": object_name,
+                    "admin_url": reverse(f"admin:{url_name}", current_app=self.name),
+                    "add_url": None,
+                    "view_only": True,
+                }
         groups = [
             (name, slug, [models.pop(label, None) for label in labels])
             for name, slug, labels in GROUPS

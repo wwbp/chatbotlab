@@ -223,6 +223,16 @@ variable "cutover_dns" {
 }
 
 # -----------------------------------------------------------------------
+# Database bastion (bastion.tf)
+# -----------------------------------------------------------------------
+
+variable "database_bastion_enabled" {
+  description = "Create the database bastion, so people the app's Database access page allows can reach the private database with their own SQL tool through an SSH tunnel. Off: nothing of it exists."
+  type        = bool
+  default     = false
+}
+
+# -----------------------------------------------------------------------
 # Data migration window (migration.tf; docs/deployment/data-migration.rst)
 # -----------------------------------------------------------------------
 
