@@ -1,6 +1,6 @@
 """
-The firewall of the database relay: its security group lets one address at a
-time reach TCP 3306, each as its own <ip>/32 rule.
+The firewall of the database bastion: its security group lets one address at
+a time reach TCP 22 (SSH), each as its own <ip>/32 rule.
 
 The server's role may only authorize and revoke ingress on this one group and
 describe; nothing here calls any other API (no tags, no rule updates).
@@ -13,17 +13,17 @@ import re
 import boto3
 from botocore.exceptions import ClientError
 
-PORT = 3306
+PORT = 22
 
 
 def enabled() -> bool:
-    return bool(os.getenv("DB_RELAY_SECURITY_GROUP_ID"))
+    return bool(os.getenv("DB_BASTION_SECURITY_GROUP_ID"))
 
 
 def _group_id():
-    group_id = os.getenv("DB_RELAY_SECURITY_GROUP_ID")
+    group_id = os.getenv("DB_BASTION_SECURITY_GROUP_ID")
     if not group_id:
-        raise RuntimeError("DB_RELAY_SECURITY_GROUP_ID is not set")
+        raise RuntimeError("DB_BASTION_SECURITY_GROUP_ID is not set")
     return group_id
 
 
@@ -75,7 +75,7 @@ def disallow(ip: str) -> None:
 
 
 def allowed() -> set[str]:
-    """The single IPv4 addresses allowed on exactly TCP 3306; no other rule."""
+    """The single IPv4 addresses allowed on exactly TCP 22; no other rule."""
     group_id = _group_id()
     groups = _client().describe_security_groups(GroupIds=[group_id])
     return {

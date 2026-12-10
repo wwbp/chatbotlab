@@ -1,6 +1,6 @@
 """
 Tests for chatbot.services.db_firewall: one address at a time on the database
-relay's security group (inbound TCP 3306 from <ip>/32).
+bastion's security group (inbound TCP 22, SSH, from <ip>/32).
 
 EC2 is faked with botocore's Stubber, which checks each call against the real
 API and against the exact parameters expected; nothing reaches the network.
@@ -28,8 +28,8 @@ def rule(ip, description=None):
         "IpPermissions": [
             {
                 "IpProtocol": "tcp",
-                "FromPort": 3306,
-                "ToPort": 3306,
+                "FromPort": 22,
+                "ToPort": 22,
                 "IpRanges": [ip_range],
             }
         ],
@@ -39,7 +39,7 @@ def rule(ip, description=None):
 @pytest.fixture
 def ec2(monkeypatch):
     """A Stubber on the client db_firewall gets; every queued answer must be used."""
-    monkeypatch.setenv("DB_RELAY_SECURITY_GROUP_ID", GROUP)
+    monkeypatch.setenv("DB_BASTION_SECURITY_GROUP_ID", GROUP)
     client = boto3.session.Session().client(
         "ec2",
         region_name="us-east-1",
@@ -54,7 +54,7 @@ def ec2(monkeypatch):
 @pytest.fixture
 def no_aws(monkeypatch):
     """The group is configured, and creating a client fails the test."""
-    monkeypatch.setenv("DB_RELAY_SECURITY_GROUP_ID", GROUP)
+    monkeypatch.setenv("DB_BASTION_SECURITY_GROUP_ID", GROUP)
     with patch(BOTO3_CLIENT, side_effect=AssertionError("AWS was called")) as factory:
         yield
         factory.assert_not_called()
@@ -68,9 +68,9 @@ def no_aws(monkeypatch):
 )
 def test_enabled_only_with_a_group_id(monkeypatch, value, expected):
     if value is None:
-        monkeypatch.delenv("DB_RELAY_SECURITY_GROUP_ID", raising=False)
+        monkeypatch.delenv("DB_BASTION_SECURITY_GROUP_ID", raising=False)
     else:
-        monkeypatch.setenv("DB_RELAY_SECURITY_GROUP_ID", value)
+        monkeypatch.setenv("DB_BASTION_SECURITY_GROUP_ID", value)
     assert db_firewall.enabled() is expected
 
 
@@ -83,8 +83,8 @@ def test_enabled_only_with_a_group_id(monkeypatch, value, expected):
     ],
 )
 def test_without_a_group_id_every_call_says_so(no_aws, monkeypatch, call):
-    monkeypatch.setenv("DB_RELAY_SECURITY_GROUP_ID", "")
-    with pytest.raises(RuntimeError, match="DB_RELAY_SECURITY_GROUP_ID"):
+    monkeypatch.setenv("DB_BASTION_SECURITY_GROUP_ID", "")
+    with pytest.raises(RuntimeError, match="DB_BASTION_SECURITY_GROUP_ID"):
         call()
 
 
@@ -92,7 +92,7 @@ def test_without_a_group_id_every_call_says_so(no_aws, monkeypatch, call):
     ("region", "expected"), [("us-east-2", "us-east-2"), (None, "us-east-1")]
 )
 def test_region_follows_aws_region(monkeypatch, region, expected):
-    monkeypatch.setenv("DB_RELAY_SECURITY_GROUP_ID", GROUP)
+    monkeypatch.setenv("DB_BASTION_SECURITY_GROUP_ID", GROUP)
     if region is None:
         monkeypatch.delenv("AWS_REGION", raising=False)
     else:
@@ -108,7 +108,7 @@ def test_region_follows_aws_region(monkeypatch, region, expected):
 # --- allow() ---
 
 
-def test_allow_authorizes_3306_from_the_single_address(ec2):
+def test_allow_authorizes_ssh_from_the_single_address(ec2):
     ec2.add_response(
         "authorize_security_group_ingress",
         {"Return": True},
@@ -166,8 +166,8 @@ def test_disallow_reraises_any_other_aws_error(ec2):
 # --- allowed() ---
 
 
-def test_allowed_lists_only_single_ipv4_addresses_on_3306(ec2):
-    def permission(protocol="tcp", low=3306, high=3306, **sources):
+def test_allowed_lists_only_single_ipv4_addresses_on_ssh(ec2):
+    def permission(protocol="tcp", low=22, high=22, **sources):
         ranges = {"IpRanges": [], "Ipv6Ranges": [], "UserIdGroupPairs": []}
         return {
             "IpProtocol": protocol,
@@ -195,10 +195,10 @@ def test_allowed_lists_only_single_ipv4_addresses_on_3306(ec2):
                             UserIdGroupPairs=[{"GroupId": "sg-0aaaaaaaaaaaaaaaa"}],
                         ),
                         permission(
-                            low=22, high=22, IpRanges=[{"CidrIp": "2.2.2.2/32"}]
+                            low=3306, high=3306, IpRanges=[{"CidrIp": "2.2.2.2/32"}]
                         ),
                         permission(
-                            low=3000, high=4000, IpRanges=[{"CidrIp": "3.3.3.3/32"}]
+                            low=20, high=30, IpRanges=[{"CidrIp": "3.3.3.3/32"}]
                         ),
                         permission("udp", IpRanges=[{"CidrIp": "4.4.4.4/32"}]),
                         # All traffic: no ports at all.
