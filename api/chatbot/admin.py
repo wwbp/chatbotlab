@@ -26,6 +26,7 @@ from django.utils.http import urlencode
 from django.utils.safestring import mark_safe
 from django.utils.timezone import localtime
 from explorer import admin as explorer_admin  # noqa: F401 (registers its models)
+from explorer.exporters import CSVExporter
 from explorer.models import DatabaseConnection, ExplorerValue, Query
 from import_export import resources
 from import_export.admin import ExportMixin
@@ -346,6 +347,19 @@ class FormulaSafeResource(resources.ModelResource):
         ):
             value = "'" + value
         return value
+
+
+class FormulaSafeCSVExporter(CSVExporter):
+    """The SQL page's CSV download (settings.EXPLORER_DATA_EXPORTERS), with the
+    same rule. Its rows hold database values, so a number is not a str."""
+
+    def _get_output(self, res, **kwargs):
+        for row in res.data:
+            row[:] = [
+                "'" + v if isinstance(v, str) and FORMULA_START.match(v) else v
+                for v in row
+            ]
+        return super()._get_output(res, **kwargs)
 
 
 class DataExportMixin(FormulaSafeExportMixin):

@@ -274,11 +274,18 @@ DATABASES["explorer"] = {
 # The explorer's migration 0024 creates its connection row from these two.
 EXPLORER_CONNECTIONS = {"Study data": "explorer"}
 EXPLORER_DEFAULT_CONNECTION = "explorer"
-# Whoever may open the Studies page and its export (admin_studies.py): Data
-# viewers and superusers.
+# Superusers only. The alias uses the app's own database login, so the page can
+# read every table: sessions, password hashes, survey ingest tokens. Data
+# viewers get it once it has a login limited to the study-data tables.
 EXPLORER_PERMISSION_VIEW = EXPLORER_PERMISSION_CHANGE = lambda request: (
-    request.user.is_staff and request.user.has_perm("chatbot.view_conversation")
+    request.user.is_active and request.user.is_superuser
 )
+# CSV with the admin exports' formula escaping, and JSON. Not the package's
+# Excel exporter, which it adds by itself when xlsxwriter is installed.
+EXPLORER_DATA_EXPORTERS = [
+    ("csv", "chatbot.admin.FormulaSafeCSVExporter"),
+    ("json", "explorer.exporters.JSONExporter"),
+]
 # On by default: usage statistics posted to the package author's server.
 EXPLORER_ENABLE_ANONYMOUS_STATS = False
 
