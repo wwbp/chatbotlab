@@ -1,14 +1,15 @@
 """
 Tests for the SQL page (django-sql-explorer at /api/admin/explorer/).
 
-Researchers write SQL against the study data in the browser. Two things must
-hold: only people who may already read participant data get in, and nothing
-typed there can change data.
+SQL against the study data in the browser. Two things must hold: only
+superusers get in (the page can read every table, so Data viewers wait for a
+database login limited to study data), and nothing typed there can change data.
 
 Coverage:
-  - anonymous, plain staff and Config editors are refused
-  - a Data viewer and a superuser run a SELECT and download it as CSV; the
-    access log records it; every page opens, the table list included
+  - anonymous, plain staff, Config editors and Data viewers are refused
+  - a superuser runs a SELECT and downloads it as CSV; the access log records
+    it; every page opens, the table list included
+  - the download escapes spreadsheet formulas like the admin's exports
   - INSERT / UPDATE / DELETE fail on the "explorer" connection and through the
     page, and the table is unchanged
   - read-only cannot be switched off: SET is refused; SET hidden in a MySQL
@@ -101,16 +102,15 @@ def test_anonymous_is_refused():
     _assert_refused(Client())
 
 
-@pytest.mark.parametrize("group", [None, "Config editor"])
-def test_staff_without_participant_data_access_is_refused(group):
+# A Data viewer may export participant data, but the page reads every table
+# the app's database login can: sessions, password hashes, ingest tokens.
+@pytest.mark.parametrize("group", [None, "Config editor", "Data viewer"])
+def test_staff_who_are_not_superusers_are_refused(group):
     _assert_refused(_client(group))
 
 
-@pytest.mark.parametrize(
-    "who", [{"group": "Data viewer"}, {"is_superuser": True}], ids=str
-)
-def test_data_viewer_and_superuser_run_and_download_a_select(who):
-    client = _client(**who)
+def test_superuser_runs_and_downloads_a_select():
+    client = _client(is_superuser=True)
 
     page = _run(client)
     assert page.status_code == 200
@@ -122,10 +122,24 @@ def test_data_viewer_and_superuser_run_and_download_a_select(who):
     assert AccessLog.objects.filter(path=EXPLORER + "download").exists()
 
 
+@pytest.mark.parametrize("delim", ["", "?delim=tab"])
+def test_download_is_formula_safe(delim):
+    """The same rule as the admin's exports (FORMULA_START in chatbot/admin.py):
+    text a spreadsheet would run gets an apostrophe; numbers stay numbers."""
+    response = _client(is_superuser=True).post(
+        EXPLORER + "download" + delim,
+        {"sql": "SELECT '=1+1' AS a, '@x' AS b, -5 AS n, 'plain' AS p"},
+    )
+    cells = response.content.decode("utf-8-sig").splitlines()[1]
+    assert cells.replace("\t", ",") == "'=1+1,'@x,-5,plain"
+    # No spreadsheet formats: xlsxwriter would write "=..." as a formula.
+    assert [name for name, _ in settings.EXPLORER_DATA_EXPORTERS] == ["csv", "json"]
+
+
 def test_every_page_opens():
     """urls.py leaves some of the package's pages out; none of the rest may
     need them."""
-    client = _client("Data viewer")
+    client = _client(is_superuser=True)
     connection = DatabaseConnection.objects.get(alias="explorer").id
     pages = ("", "new/", "play/", "logs/", "favorites/", f"schema/{connection}")
     for page in pages:
