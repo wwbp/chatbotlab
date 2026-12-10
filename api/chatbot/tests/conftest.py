@@ -7,6 +7,7 @@ Conventions:
   - `make_bot` / `make_conversation`: lightweight factory fixtures.
 """
 
+import subprocess
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -107,3 +108,19 @@ def mock_llm():
         patch("chatbot.services.runchat.Kani", return_value=mock_kani),
     ):
         yield controller
+
+
+@pytest.fixture
+def ssh_keygen(tmp_path):
+    """Factory: make a real key pair with ssh-keygen; returns the public key line."""
+
+    def _make(*args):
+        for old in tmp_path.glob("key*"):
+            old.unlink()
+        subprocess.run(
+            ["ssh-keygen", "-q", "-N", "", "-f", str(tmp_path / "key"), *args],
+            check=True,
+        )
+        return (tmp_path / "key.pub").read_text().strip()
+
+    return _make
