@@ -145,8 +145,11 @@ def test_page_offers_the_form_with_the_visitors_address(firewall, monkeypatch):
     assert "bastion.example.org" in html
     assert "tunnel" in html
     assert connection.settings_dict["HOST"] in html
-    # The SSH tunnel is the encryption; the login asks for none of its own.
-    assert "SSL" not in html
+    # MySQL 8.4 refuses a password over an unencrypted connection unless the
+    # tool fetches the server's key, which most tools will not do unasked
+    # ("RSA public key is not available client side"). SSL in the tool avoids it.
+    assert "SSL" in html
+    assert "allowPublicKeyRetrieval" in html
 
 
 def test_post_without_a_csrf_token_is_refused(firewall, key):
