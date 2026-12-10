@@ -1393,6 +1393,7 @@ for name, policy in policies.items():
 # for a rename without spending the boundaries' 6144 characters on a
 # hypothetical 37-character one (every Deny there repeats it).
 PREFIX_MAX = 16
+BOUNDARY_HEADROOM = 200
 bootstrap_tf = (TERRAFORM / "bootstrap" / "main.tf").read_text()
 prefix_rule = re.search(r'regex\("\^\[a-z0-9\]\[a-z0-9-\]\{0,(\d+)\}\$", var\.project_name\)', bootstrap_tf)
 check(prefix_rule and int(prefix_rule.group(1)) + 1 == PREFIX_MAX,
@@ -1410,6 +1411,12 @@ for path in sorted(IAM.glob("*.json")) if IAM.exists() else []:
     limit = 2048 if path.stem.endswith("-trust") else 6144
     check(iam_size(path) <= limit,
           f"bootstrap/iam/{path.name}: {iam_size(path)} characters with a {PREFIX_MAX}-character prefix; the IAM limit is {limit}")
+    # A role carries one boundary, so a boundary cannot be split like the
+    # apply policies. At the limit, the next missing permission could not be
+    # added without a rewrite (production's was 10 characters under it).
+    if path.stem.startswith("boundary-"):
+        check(iam_size(path) <= limit - BOUNDARY_HEADROOM,
+              f"bootstrap/iam/{path.name}: {iam_size(path)} characters; keep {BOUNDARY_HEADROOM} free under the IAM limit of {limit}")
 
 # ARNs IAM accepts. CreatePolicy refused two shapes in bootstrap's first apply
 # (MalformedPolicyDocument) that every check above let through: a wildcard
@@ -2122,6 +2129,22 @@ for name, policy in policies.items():
                 if action.endswith(":*") and "*" in as_list(st.get("Resource", [])):
                     check(action in BOUNDARY_WILDCARDS_ON_ANY_RESOURCE,
                           f"{fname}.json: '{action}' on '*' is wider than the stack's roles need")
+        # What Elastic Beanstalk names itself (awseb-e-*) is reached by tag.
+        # An update drives these services with the caller's permissions, and
+        # a list of verbs was one failed deploy per missing verb
+        # (autoscaling:SuspendProcesses, cloudformation:GetTemplate). So:
+        # every action of the four services, on the stack's own tagged
+        # resources only.
+        _own_tags = {"Environment": environment, "Project": "<PREFIX>"}
+        for action in ("autoscaling:SuspendProcesses", "autoscaling:EnableMetricsCollection", "autoscaling:StartInstanceRefresh",
+                       "cloudformation:GetTemplate", "cloudformation:DescribeStackEvents", "cloudformation:CreateChangeSet",
+                       "ec2:RebootInstances", "ec2:TerminateInstances", "ec2:DeleteTags",
+                       "elasticloadbalancing:ModifyTargetGroupAttributes", "elasticloadbalancing:AddListenerCertificates"):
+            _arn = f"arn:aws:{action.split(':')[0]}:us-east-1:<ACCOUNT_ID>:awseb-e-abc123"
+            check(allows_tagged(policy, action, _arn, _own_tags), f"{fname}.json: must allow {action} on its own tagged resources")
+            for label, tags in (("untagged", {}), ("another project's", {"Environment": environment, "Project": "meetlab"}),
+                                *((f"the {o} stack's", {"Environment": o, "Project": "<PREFIX>"}) for o in others)):
+                check(not allows_tagged(policy, action, _arn, tags), f"{fname}.json: must not allow {action} on {label} resources")
         for action, arn, expected in (
             # The application reads Secrets Manager (its own secrets and the
             # RDS master user secret), and no SSM parameters.
@@ -2273,7 +2296,20 @@ check(len({json.dumps(v) for v in live_statements.values()}) == 1 and all(len(v)
 # Allow is kept when a new Allow covers its action and resource patterns and
 # asks for no condition the old one did not. The Deny statements must stay
 # word for word.
+#
+# One condition may be added, because a service wildcard (ec2:*) also covers
+# the calls that set tags: the rule on tags that tag_scope_problems asks for.
+# It binds only a request that sends tags. Such a request must then use the
+# stack's tag keys and its own Environment and Project. So one thing the
+# baseline allows is refused now: a call on an own resource that sends
+# another key or another stack's Environment or Project (ec2:DeleteTags of
+# a key outside the list, cloudformation:UpdateStack with such a tag).
 BASELINE = TERRAFORM / "tests" / "boundary-baseline"
+
+
+def tag_rule(environment):
+    return {"StringEqualsIfExists": {"aws:RequestTag/Environment": environment, "aws:RequestTag/Project": "<PREFIX>"},
+            "ForAllValues:StringLike": {"aws:TagKeys": sorted(ALLOWED_TAG_KEYS)}}
 
 
 def covers(new, old):
@@ -2282,8 +2318,9 @@ def covers(new, old):
     return fnmatchcase(old.replace("*", "\0"), new)
 
 
-def taken_away(old, new):
-    """What `old` grants that `new` does not, and Deny statements that differ."""
+def taken_away(old, new, may_add={}):
+    """What `old` grants that `new` does not, and Deny statements that differ.
+    `may_add`: the conditions a new Allow may carry that the old one did not."""
     problems = []
     allows_ = [st for st in new["Statement"] if st.get("Effect") == "Allow"]
     for st in old["Statement"]:
@@ -2293,8 +2330,8 @@ def taken_away(old, new):
         for action in as_list(st["Action"]):
             for resource in as_list(st["Resource"]):
                 kept = any(
-                    all(cond.get(op, {}).get(key) == value for op, entries in n.get("Condition", {}).items()
-                        for key, value in entries.items())
+                    all(value in (cond.get(op, {}).get(key), may_add.get(op, {}).get(key))
+                        for op, entries in n.get("Condition", {}).items() for key, value in entries.items())
                     and any(covers(a.lower(), action.lower()) for a in as_list(n["Action"]))
                     and any(covers(r, resource) for r in as_list(n["Resource"]))
                     for n in allows_)
@@ -2323,15 +2360,20 @@ for label, new, ok in (
     ("an added condition", _with(1, Condition={"Bool": {"aws:ViaAWSService": "true"}}), False),
     ("another tag value", _with(0, Condition={"StringEquals": {"aws:ResourceTag/Environment": "production"}}), False),
     ("a dropped condition", {"Statement": [{k: v for k, v in _old["Statement"][0].items() if k != "Condition"}, *_old["Statement"][1:]]}, True),
+    ("a wider action with the tag rule", _with(0, Action="ec2:*", Condition={**_old["Statement"][0]["Condition"], **tag_rule("test")}), True),
+    ("the tag rule of another environment", _with(0, Condition={**_old["Statement"][0]["Condition"], **tag_rule("production")}), False),
+    ("a shorter list of tag keys", _with(0, Condition={**_old["Statement"][0]["Condition"], **tag_rule("test"),
+                                                        "ForAllValues:StringLike": {"aws:TagKeys": ["Name"]}}), False),
     ("a wider Deny", _with(2, Resource="*"), False),
     ("an added Deny", {"Statement": [*_old["Statement"], {"Effect": "Deny", "Action": "s3:*", "Resource": "*"}]}, False),
 ):
-    check(bool(taken_away(_old, new)) != ok, f"taken_away: fixture '{label}' should be {'accepted' if ok else 'refused'}")
+    check(bool(taken_away(_old, new, tag_rule("test"))) != ok, f"taken_away: fixture '{label}' should be {'accepted' if ok else 'refused'}")
 
 for env_name in ENVIRONMENTS:
     _text = (BASELINE / f"boundary-{env_name}.json").read_text() + (IAM / f"boundary-{env_name}.json").read_text()
     check("?" not in _text, f"boundary-{env_name}.json: covers() does not know the '?' wildcard")
-    for problem in taken_away(json.loads((BASELINE / f"boundary-{env_name}.json").read_text()), policies[f"boundary-{env_name}"]):
+    for problem in taken_away(json.loads((BASELINE / f"boundary-{env_name}.json").read_text()), policies[f"boundary-{env_name}"],
+                              tag_rule(env_name)):
         check(False, f"boundary-{env_name}.json: {problem} (allowed by the boundary live on 2026-12-10)")
 
 # The boundary is mandatory: no switch turns it off.
