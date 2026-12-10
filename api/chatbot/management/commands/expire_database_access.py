@@ -9,7 +9,9 @@ class Command(BaseCommand):
     help = (
         "Remove Database access that is no longer active (expired, user "
         "deactivated, right taken away), and close every address on the "
-        "bastion, and drop every personal login, that no active record uses. Safe to run again at any time."
+        "bastion, and drop every personal login, that no active record uses. "
+        "Move the remaining logins to the bastion's private address. Safe to "
+        "run again at any time."
     )
 
     def handle(self, *args, **options):
@@ -40,3 +42,9 @@ class Command(BaseCommand):
         for login in sorted(db_logins.logins() - in_use):
             db_logins.drop_login(login)
             self.stdout.write(f"Dropped login {login}: no active record uses it")
+
+        # A login made before the bastion's private address was known, or for
+        # a bastion since replaced, moves to the address logins work from now.
+        for login in sorted(in_use):
+            if db_logins.move_login(login):
+                self.stdout.write(f"Moved login {login} to the bastion's address")

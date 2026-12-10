@@ -7,6 +7,7 @@ the username pattern or is the name of an existing table.
 """
 
 import logging
+import os
 import re
 import secrets
 
@@ -14,7 +15,13 @@ from django.db import DatabaseError, connection
 
 logger = logging.getLogger(__name__)
 
-HOST = "%"
+
+def _host() -> str:
+    """The address a login works from: the bastion's private address, so the
+    password is useless anywhere else in the private network. Where Terraform
+    has not set it, any address ("%")."""
+    return os.getenv("DB_BASTION_PRIVATE_IP") or "%"
+
 
 # How to end another login's session, tried in turn. Plain MySQL: KILL, which
 # needs CONNECTION_ADMIN. RDS: its master user lacks that and calls rds_kill.
@@ -43,8 +50,27 @@ def _grant(cursor, username, tables):
     for table in tables:
         cursor.execute(
             f"GRANT SELECT ON {database}.{quote(table)} TO {quote(username)}@%s",
-            [HOST],
+            [_host()],
         )
+
+
+def _hosts(cursor, username):
+    """The addresses the login exists for: one, unless something went wrong."""
+    cursor.execute("SELECT Host FROM mysql.user WHERE User = %s", [username])
+    return [host for (host,) in cursor.fetchall()]
+
+
+def move_login(username: str) -> bool:
+    """Move a login made for another address (any address, or a bastion since
+    replaced) to _host(). Its password and tables stay. Returns whether it
+    moved; nothing happens if it is already there or does not exist."""
+    _check_username(username)
+    user = connection.ops.quote_name(username)
+    with connection.cursor() as cursor:
+        others = [host for host in _hosts(cursor, username) if host != _host()]
+        for host in others:
+            cursor.execute(f"RENAME USER {user}@%s TO {user}@%s", [host, _host()])
+    return bool(others)
 
 
 def logins() -> set[str]:
@@ -66,8 +92,8 @@ def create_login(username: str, tables: list[str]) -> str:
         # The driver (mysqlclient) escapes and quotes the parameters itself, so
         # the server receives the password as a string literal in the statement.
         # No REQUIRE SSL: logins are reached only through the SSH tunnel, inside
-        # the private network. Add it back if they ever become reachable without it.
-        cursor.execute(f"CREATE USER {user}@%s IDENTIFIED BY %s", [HOST, password])
+        # the private network (see _host). Add it back if that ever changes.
+        cursor.execute(f"CREATE USER {user}@%s IDENTIFIED BY %s", [_host(), password])
         _grant(cursor, username, tables)
     return password
 
@@ -77,11 +103,12 @@ def set_tables(username: str, tables: list[str]) -> None:
     stays; open sessions lose the tables taken away."""
     _check_username(username)
     _check_tables(tables)
+    move_login(username)
     with connection.cursor() as cursor:
         cursor.execute(
             "REVOKE ALL PRIVILEGES, GRANT OPTION FROM "
             f"{connection.ops.quote_name(username)}@%s",
-            [HOST],
+            [_host()],
         )
         _grant(cursor, username, tables)
 
@@ -108,11 +135,12 @@ def _end_sessions(cursor, username):
 
 
 def drop_login(username: str) -> None:
-    """Drop the login and end its open sessions; nothing happens if there is
-    none. MySQL alone would let an open session read on until it closes."""
+    """Drop the login, whatever address it was made for, and end its open
+    sessions; nothing happens if there is none. MySQL alone would let an open
+    session read on until it closes."""
     _check_username(username)
+    user = connection.ops.quote_name(username)
     with connection.cursor() as cursor:
-        cursor.execute(
-            f"DROP USER IF EXISTS {connection.ops.quote_name(username)}@%s", [HOST]
-        )
+        for host in _hosts(cursor, username):
+            cursor.execute(f"DROP USER IF EXISTS {user}@%s", [host])
         _end_sessions(cursor, username)
