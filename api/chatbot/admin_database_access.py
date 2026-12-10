@@ -75,8 +75,14 @@ def _fingerprint(public_key):
 
 def _save(request, form, old_ip, tables):
     """Open the firewall, make the login if there is none, save the record.
-    Returns the new login's password, or None."""
+    Returns the new login's password, or None. `old_ip` is the saved record's
+    address, None when there is no record (and so no login) yet."""
     access = form.instance
+    login = access.login_name
+    if old_ip:
+        # First, so nothing is renewed for a login that can still read a table
+        # the user may no longer export. The password stays.
+        db_logins.set_tables(login, tables)
     access.expires_at = timezone.now() + EXPIRES_AFTER
     label = f"{request.user.username} until {access.expires_at:%Y-%m-%d}"
     try:
@@ -84,10 +90,18 @@ def _save(request, form, old_ip, tables):
     except ValueError as error:
         form.add_error("ip", str(error))
         return None
-    if old_ip and old_ip != access.ip:
-        release_address(access, old_ip)
-    password = None if old_ip else db_logins.create_login(access.login_name, tables)
-    access.save()
+    try:
+        if old_ip and old_ip != access.ip:
+            release_address(access, old_ip)
+        password = None if old_ip else db_logins.create_login(login, tables)
+        access.save()
+    except Exception:
+        # Leave no address open, and no login, that no record stands for.
+        if access.ip != old_ip:
+            release_address(access, access.ip)
+        if not old_ip:
+            db_logins.drop_login(login)
+        raise
     return password
 
 
@@ -113,6 +127,10 @@ def database_access_view(request):
                 "Your account may not export any table of participant data, "
                 "so there is nothing a database login could read."
             )
+            if access:
+                # Their login could still read what they once could export.
+                remove(access)
+                error += " Your database access was removed."
         elif action == "save":
             old_ip = access and access.ip
             form = DatabaseAccessForm(
@@ -123,7 +141,11 @@ def database_access_view(request):
                 # _save turns an address the firewall refuses into a form error.
                 notice = "Saved." if form.is_valid() else None
         elif action == "new_password" and access:
-            password = db_logins.create_login(access.login_name, tables)
+            if DatabaseAccess.objects.active().filter(pk=access.pk).exists():
+                password = db_logins.create_login(access.login_name, tables)
+            else:
+                # Saving runs every check again; a password alone would not.
+                error = "Your access has expired: save again, then ask for a password."
         elif action == "remove" and access:
             remove(access)
             notice = "Your database access was removed."

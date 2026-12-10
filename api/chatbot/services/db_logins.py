@@ -31,13 +31,21 @@ def _check_tables(tables: list[str]) -> None:
         raise ValueError(f"not tables of this database: {sorted(unknown)}")
 
 
+def _grant(cursor, username, tables):
+    quote = connection.ops.quote_name
+    database = quote(connection.settings_dict["NAME"])
+    for table in tables:
+        cursor.execute(
+            f"GRANT SELECT ON {database}.{quote(table)} TO {quote(username)}@%s",
+            [HOST],
+        )
+
+
 def create_login(username: str, tables: list[str]) -> str:
     """Create the login, able to SELECT from `tables` only; return its password."""
     _check_username(username)
     _check_tables(tables)
-    quote = connection.ops.quote_name
-    user = quote(username)
-    database = quote(connection.settings_dict["NAME"])
+    user = connection.ops.quote_name(username)
     password = secrets.token_urlsafe(32)
     # Tests turn TLS off: their database server may not offer it.
     require = "SSL" if getattr(settings, "DB_LOGIN_REQUIRE_SSL", True) else "NONE"
@@ -49,11 +57,22 @@ def create_login(username: str, tables: list[str]) -> str:
             f"CREATE USER {user}@%s IDENTIFIED BY %s REQUIRE {require}",
             [HOST, password],
         )
-        for table in tables:
-            cursor.execute(
-                f"GRANT SELECT ON {database}.{quote(table)} TO {user}@%s", [HOST]
-            )
+        _grant(cursor, username, tables)
     return password
+
+
+def set_tables(username: str, tables: list[str]) -> None:
+    """Make an existing login able to SELECT from exactly `tables`. Its password
+    stays; open sessions lose the tables taken away."""
+    _check_username(username)
+    _check_tables(tables)
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "REVOKE ALL PRIVILEGES, GRANT OPTION FROM "
+            f"{connection.ops.quote_name(username)}@%s",
+            [HOST],
+        )
+        _grant(cursor, username, tables)
 
 
 def drop_login(username: str) -> None:

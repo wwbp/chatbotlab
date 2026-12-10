@@ -418,3 +418,150 @@ def test_aws_error_on_remove_keeps_the_record_for_another_try(firewall, key):
     assert not DatabaseAccess.objects.exists()
     assert not firewall.rules
     assert not mysql_logins()
+
+
+# ── What a renewal must not carry over ───────────────────────────────────────
+
+
+def _lose(user, *codenames):
+    user.user_permissions.remove(*Permission.objects.filter(codename__in=codenames))
+
+
+def test_saving_again_takes_away_tables_the_user_may_no_longer_export(firewall, key):
+    user = _user(
+        superuser=False, right=True, perms=["view_conversation", "view_keystroke"]
+    )
+    client = _client(user)
+    password = _password(_save(client, key))
+    login = user.database_access.login_name
+    _lose(user, "view_keystroke")
+
+    response = _save(client, key)
+
+    assert _password(response) is None
+    assert _can_read(login, password, "chatbot_conversation")
+    assert not _can_read(login, password, "chatbot_keystroke")
+
+
+@pytest.mark.parametrize("action", ["save", "new_password"])
+def test_with_nothing_left_to_export_the_access_is_removed(firewall, key, action):
+    user = _user(superuser=False, right=True, perms=["view_conversation"])
+    client = _client(user)
+    password = _password(_save(client, key))
+    login = user.database_access.login_name
+    _lose(user, "view_conversation")
+
+    response = client.post(URL, {"action": action, "public_key": key, "ip": HOME})
+
+    assert "may not export any table" in response.content.decode()
+    assert _password(response) is None
+    assert not _can_read(login, password)
+    assert not mysql_logins()
+    assert not DatabaseAccess.objects.exists()
+    assert not firewall.rules
+
+
+def test_renewal_that_cannot_fix_the_grants_renews_nothing(firewall, key, monkeypatch):
+    client = _client(_user())
+    _save(client, key)
+    DatabaseAccess.objects.update(expires_at=timezone.now() + timedelta(days=1))
+    firewall.rules.clear()
+
+    def broken(*args):
+        raise RuntimeError("no grants today")
+
+    monkeypatch.setattr("chatbot.services.db_logins.set_tables", broken)
+
+    with pytest.raises(RuntimeError):
+        _save(client, key)
+
+    assert DatabaseAccess.objects.get().expires_at < timezone.now() + timedelta(days=2)
+    assert not firewall.rules
+
+
+def test_new_password_is_refused_once_the_access_has_expired(firewall, key):
+    client = _client(_user())
+    old = _password(_save(client, key))
+    login = DatabaseAccess.objects.get().login_name
+    DatabaseAccess.objects.update(expires_at=timezone.now() - timedelta(minutes=1))
+
+    response = client.post(URL, {"action": "new_password"})
+
+    assert response.status_code == 200
+    assert "save again" in response.content.decode()
+    assert _password(response) is None
+    assert _can_read(login, old)  # the login was not touched
+
+    # Saving goes through the checks again; then a new password is allowed.
+    _save(client, key)
+    assert _password(client.post(URL, {"action": "new_password"}))
+
+
+# ── A failure after the firewall was opened ──────────────────────────────────
+
+
+@pytest.fixture
+def fail(monkeypatch, firewall):
+    """Make a step of the save fail, once the firewall has let `ip` in."""
+
+    def _fail(target, ip):
+        def broken(*args, **kwargs):
+            assert ip in firewall.rules
+            raise RuntimeError("it broke")
+
+        monkeypatch.setattr(target, broken)
+
+    return _fail
+
+
+@pytest.mark.parametrize(
+    "step",
+    ["chatbot.services.db_logins.create_login", "chatbot.models.DatabaseAccess.save"],
+)
+def test_first_save_that_fails_closes_the_address_it_opened(firewall, key, fail, step):
+    client = _client(_user())
+    fail(step, HOME)
+
+    with pytest.raises(RuntimeError):
+        _save(client, key)
+
+    assert not firewall.rules
+    assert not DatabaseAccess.objects.exists()
+    assert not mysql_logins()
+
+
+def test_failed_change_of_address_closes_the_new_address(firewall, key, fail):
+    client = _client(_user())
+    _save(client, key, HOME)
+    fail("chatbot.models.DatabaseAccess.save", OFFICE)
+
+    with pytest.raises(RuntimeError):
+        _save(client, key, OFFICE)
+
+    assert OFFICE not in firewall.rules
+    assert DatabaseAccess.objects.get().ip == HOME
+
+
+def test_failed_renewal_leaves_the_records_own_address_open(firewall, key, fail):
+    client = _client(_user())
+    _save(client, key, HOME)
+    fail("chatbot.models.DatabaseAccess.save", HOME)
+
+    with pytest.raises(RuntimeError):
+        _save(client, key, HOME)
+
+    assert set(firewall.rules) == {HOME}
+
+
+def test_failed_save_leaves_an_address_another_active_user_has(
+    firewall, key, fail, make_access
+):
+    make_access("grace", ip=HOME)
+    firewall.rules[HOME] = "grace"
+    client = _client(_user())
+    fail("chatbot.services.db_logins.create_login", HOME)
+
+    with pytest.raises(RuntimeError):
+        _save(client, key, HOME)
+
+    assert set(firewall.rules) == {HOME}
