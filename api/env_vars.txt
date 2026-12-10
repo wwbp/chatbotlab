@@ -21,6 +21,7 @@ DATABASE_PASSWORD              unset: from the RDS-managed secret (DATABASE_SECR
 DATABASE_PORT
 DATABASE_SECRET_ID
 DATABASE_USER                  unset: as DATABASE_PASSWORD; the secret holds the username
+DB_RELAY_SECURITY_GROUP_ID     unset: database access is off without it (services/db_firewall.py); remove this note when Terraform sets it
 DEBUG
 DEFAULT_FROM_EMAIL
 DJANGO_SETTINGS_MODULE         unset: manage.py, asgi.py and wsgi.py set it
