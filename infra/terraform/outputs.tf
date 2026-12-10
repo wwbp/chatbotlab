@@ -113,3 +113,8 @@ output "migration_runner" {
   description = "The migration task: its definition (register-task-definition --cli-input-json), its network configuration (run-task --network-configuration) and its log group."
   value       = local.migration_runner
 }
+
+output "bastion_host" {
+  description = "The bastion's public address (SSH user: tunnel), for a SQL tool's SSH tunnel settings. Null when no bastion exists."
+  value       = one(aws_eip.bastion[*].public_ip)
+}

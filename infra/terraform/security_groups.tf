@@ -124,6 +124,18 @@ resource "aws_security_group" "database" {
     }
   }
 
+  # A person's SSH tunnel (bastion.tf), only while a bastion exists.
+  dynamic "ingress" {
+    for_each = aws_security_group.bastion
+    content {
+      description     = "MySQL port from the bastion, for SSH tunnels"
+      from_port       = 3306
+      to_port         = 3306
+      protocol        = "tcp"
+      security_groups = [ingress.value.id]
+    }
+  }
+
   egress {
     description = "I allow outbound traffic so RDS can reach AWS internal services for backups and monitoring"
     from_port   = 0
