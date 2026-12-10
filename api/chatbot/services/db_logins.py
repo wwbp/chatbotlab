@@ -6,12 +6,19 @@ and _check_tables are the injection guard: nothing reaches SQL unless it matched
 the username pattern or is the name of an existing table.
 """
 
+import logging
 import re
 import secrets
 
-from django.db import connection
+from django.db import DatabaseError, connection
+
+logger = logging.getLogger(__name__)
 
 HOST = "%"
+
+# How to end another login's session, tried in turn. Plain MySQL: KILL, which
+# needs CONNECTION_ADMIN. RDS: its master user lacks that and calls rds_kill.
+KILLS = ("KILL %s", "CALL mysql.rds_kill(%s)")
 
 USERNAME = re.compile(r"dbx_[a-z0-9_]{1,24}")
 
@@ -48,7 +55,8 @@ def logins() -> set[str]:
 
 
 def create_login(username: str, tables: list[str]) -> str:
-    """Create the login, able to SELECT from `tables` only; return its password."""
+    """Create the login, able to SELECT from `tables` only; return its password.
+    A login of that name is dropped first, which ends its open sessions."""
     _check_username(username)
     _check_tables(tables)
     user = connection.ops.quote_name(username)
@@ -78,10 +86,33 @@ def set_tables(username: str, tables: list[str]) -> None:
         _grant(cursor, username, tables)
 
 
+def _end_sessions(cursor, username):
+    """End the login's open sessions. One that cannot be ended is logged, not
+    raised: the login is already dropped and the caller must finish."""
+    # Without the PROCESS privilege this lists the app's own sessions only.
+    cursor.execute("SHOW PROCESSLIST")
+    for session in [row[0] for row in cursor.fetchall() if row[1] == username]:
+        errors = []
+        for kill in KILLS:
+            try:
+                cursor.execute(kill, [session])
+                break
+            except DatabaseError as error:
+                errors.append(str(error))
+        else:
+            logger.error(
+                "A session of %s is still open: it could not be ended (%s)",
+                username,
+                "; ".join(errors),
+            )
+
+
 def drop_login(username: str) -> None:
-    """Drop the login; nothing happens if there is none."""
+    """Drop the login and end its open sessions; nothing happens if there is
+    none. MySQL alone would let an open session read on until it closes."""
     _check_username(username)
     with connection.cursor() as cursor:
         cursor.execute(
             f"DROP USER IF EXISTS {connection.ops.quote_name(username)}@%s", [HOST]
         )
+        _end_sessions(cursor, username)
