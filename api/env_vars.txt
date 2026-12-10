@@ -21,6 +21,7 @@ DATABASE_PASSWORD              unset: from the RDS-managed secret (DATABASE_SECR
 DATABASE_PORT
 DATABASE_SECRET_ID
 DATABASE_USER                  unset: as DATABASE_PASSWORD; the secret holds the username
+DB_BASTION_SECURITY_GROUP_ID   unset: set by Terraform only once the bastion wiring lands; empty means database access is off
 DEBUG
 DEFAULT_FROM_EMAIL
 DJANGO_SETTINGS_MODULE         unset: manage.py, asgi.py and wsgi.py set it
