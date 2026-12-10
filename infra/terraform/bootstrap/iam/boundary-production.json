@@ -138,8 +138,7 @@
       "Resource": [
         "arn:aws:elasticbeanstalk:*:*:application/<PREFIX>-production",
         "arn:aws:elasticbeanstalk:*:*:*/<PREFIX>-production/*",
-        "arn:aws:elasticbeanstalk:*::solutionstack/*",
-        "arn:aws:elasticbeanstalk:*::platform/*",
+        "arn:aws:elasticbeanstalk:*::*",
         "arn:aws:s3:::<PREFIX>-production-*",
         "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/<PREFIX>-production/*",
         "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/resources/*/<PREFIX>-production/*",
@@ -196,6 +195,18 @@
         "elasticbeanstalk:List*",
         "elasticloadbalancing:Describe*",
         "rds:Describe*"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Effect": "Deny",
+      "Action": [
+        "ec2:CreateI*",
+        "ec2:CreateSn*",
+        "ec2:CreateTr*",
+        "ec2:CreateVpcP*",
+        "ec2:Export*",
+        "ec2:Get*"
       ],
       "Resource": "*"
     },

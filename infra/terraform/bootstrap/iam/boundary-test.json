@@ -137,8 +137,7 @@
       "Resource": [
         "arn:aws:elasticbeanstalk:*:*:application/<PREFIX>-test",
         "arn:aws:elasticbeanstalk:*:*:*/<PREFIX>-test/*",
-        "arn:aws:elasticbeanstalk:*::solutionstack/*",
-        "arn:aws:elasticbeanstalk:*::platform/*",
+        "arn:aws:elasticbeanstalk:*::*",
         "arn:aws:s3:::<PREFIX>-test-*",
         "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/<PREFIX>-test/*",
         "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/resources/*/<PREFIX>-test/*",
@@ -192,6 +191,18 @@
         "elasticbeanstalk:List*",
         "elasticloadbalancing:Describe*",
         "rds:Describe*"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Effect": "Deny",
+      "Action": [
+        "ec2:CreateI*",
+        "ec2:CreateSn*",
+        "ec2:CreateTr*",
+        "ec2:CreateVpcP*",
+        "ec2:Export*",
+        "ec2:Get*"
       ],
       "Resource": "*"
     },
