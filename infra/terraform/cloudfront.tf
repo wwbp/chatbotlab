@@ -208,9 +208,24 @@ resource "aws_cloudfront_distribution" "frontend" {
 
   # /static/admin/* — Django admin CSS/JS served by WhiteNoise on the EB instance.
   # React build files also live under /static/ (in S3), so we scope this to
-  # /static/admin/* only — everything else under /static/ falls through to S3.
+  # /static/admin/* (and /static/explorer/* below) — everything else under
+  # /static/ falls through to S3.
   ordered_cache_behavior {
     path_pattern           = "/static/admin/*"
+    target_origin_id       = "EB-${aws_elastic_beanstalk_environment.chatbot_api.name}"
+    allowed_methods        = ["GET", "HEAD", "OPTIONS"]
+    cached_methods         = ["GET", "HEAD"]
+    viewer_protocol_policy = "redirect-to-https"
+    compress               = true
+
+    cache_policy_id          = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad" # CachingDisabled
+    origin_request_policy_id = "b689b0a8-53d0-40ab-baf2-68738e2966ac" # AllViewerExceptHostHeader
+  }
+
+  # /static/explorer/* — the SQL page's CSS/JS (django-sql-explorer, at
+  # /api/admin/explorer/), served by WhiteNoise like the admin's.
+  ordered_cache_behavior {
+    path_pattern           = "/static/explorer/*"
     target_origin_id       = "EB-${aws_elastic_beanstalk_environment.chatbot_api.name}"
     allowed_methods        = ["GET", "HEAD", "OPTIONS"]
     cached_methods         = ["GET", "HEAD"]

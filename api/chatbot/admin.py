@@ -25,6 +25,8 @@ from django.utils.html import format_html, format_html_join
 from django.utils.http import urlencode
 from django.utils.safestring import mark_safe
 from django.utils.timezone import localtime
+from explorer import admin as explorer_admin  # noqa: F401 (registers its models)
+from explorer.models import DatabaseConnection, ExplorerValue, Query
 from import_export import resources
 from import_export.admin import ExportMixin
 from import_export.fields import Field
@@ -2191,3 +2193,10 @@ class UserAdmin(BaseUserAdmin):
 
     def has_superuser_permission(self, request):
         return request.user.is_superuser
+
+
+# django-sql-explorer's own admin pages are not used. Saved queries are managed
+# on the SQL page (/api/admin/explorer/), and a connection added in the admin
+# would be a database outside the read-only "explorer" alias.
+for _model in (DatabaseConnection, ExplorerValue, Query):
+    admin.site.unregister(_model)

@@ -32,6 +32,7 @@ Architecture overview
 - ``/api/*`` → Elastic Beanstalk (Django REST API, no caching)
 - ``/ws/*`` → Elastic Beanstalk (Django Channels WebSocket, no caching)
 - ``/static/admin/*`` → Elastic Beanstalk (Django admin CSS/JS via WhiteNoise)
+- ``/static/explorer/*`` → Elastic Beanstalk (the SQL page's CSS/JS, the same way)
 - Everything else → S3 (React SPA, cached aggressively)
 
 **SPA routing:** CloudFront maps S3 404s (returned for unknown paths like ``/dashboard``) to HTTP 200 with ``index.html``, so React Router handles all client-side navigation. 403s are intentionally **not** caught. They represent real Django errors (CSRF failures, permission denied) and should surface to the client.

@@ -124,6 +124,7 @@ INSTALLED_APPS = [
     "import_export",
     "storages",
     "simple_history",
+    "explorer",
 ]
 
 # Without this, import_export lets any staff user export any model with an
@@ -253,6 +254,33 @@ DATABASES = {
         "CONN_HEALTH_CHECKS": True,
     },
 }
+
+# The SQL page (django-sql-explorer, /api/admin/explorer/) runs what staff type
+# on this second connection to the same database. It is read-only: the session
+# starts read-only, chatbotlab/db/base.py sets it again before every statement,
+# and one query cannot carry two statements (mysqlclient allows that unless
+# told not to). The page keeps its own tables (saved queries, its log) through
+# "default". Tests use the one test database (chatbot/tests/test_sql_explorer.py).
+DATABASES["explorer"] = {
+    **DATABASES["default"],
+    # What a query leaves in its session (variables, locks) ends with the request.
+    "CONN_MAX_AGE": 0,
+    "OPTIONS": {
+        "init_command": "SET SESSION TRANSACTION READ ONLY",
+        "multi_statements": False,
+    },
+    "TEST": {"MIRROR": "default"},
+}
+# The explorer's migration 0024 creates its connection row from these two.
+EXPLORER_CONNECTIONS = {"Study data": "explorer"}
+EXPLORER_DEFAULT_CONNECTION = "explorer"
+# Whoever may open the Studies page and its export (admin_studies.py): Data
+# viewers and superusers.
+EXPLORER_PERMISSION_VIEW = EXPLORER_PERMISSION_CHANGE = lambda request: (
+    request.user.is_staff and request.user.has_perm("chatbot.view_conversation")
+)
+# On by default: usage statistics posted to the package author's server.
+EXPLORER_ENABLE_ANONYMOUS_STATS = False
 
 
 # Password validation
