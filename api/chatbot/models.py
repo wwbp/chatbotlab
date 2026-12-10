@@ -1,4 +1,6 @@
+import hashlib
 import secrets
+from datetime import timedelta
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -10,8 +12,8 @@ from simple_history.models import HistoricalRecords
 from .services.db_keys import clean_public_key
 
 # Edit history (who changed what, field by field) is kept only on what staff
-# edit: Bot, Persona, ModerationSettings, SurveyIngestToken and
-# DatabaseAccess. Participant-written models (Conversation, Utterance,
+# edit: Bot, Persona, ModerationSettings, SurveyIngestToken, DatabaseAccess
+# and ExportToken. Participant-written models (Conversation, Utterance,
 # Keystroke, SurveyResponse) deliberately have none: a history row per write
 # would double the largest tables. Avatar is left out for the same reason —
 # AvatarDetailAPIView saves per-conversation Avatar rows on participant
@@ -923,3 +925,52 @@ class DatabaseAccess(models.Model):
     def login_name(self):
         """The user's MySQL login (services/db_logins.py)."""
         return f"dbx_u{self.user_id}"
+
+
+class ExportToken(models.Model):
+    """
+    A user's personal token for GET /api/export/corpus.zip (corpus_export.py),
+    which an analysis tool such as ckviz sends as "Authorization: Bearer ...".
+
+    One per user. Only the SHA-256 of the token is kept, so nobody who reads
+    this table, or a backup of it, can use one. A fast hash is enough: the
+    token is 256 random bits, not a password a person chose.
+
+    The token only says who is asking. What they may export is decided from
+    their account at every request, so the record alone opens nothing.
+    """
+
+    LIFETIME = timedelta(days=30)
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="export_token"
+    )
+    token_hash = models.CharField(max_length=64, unique=True, editable=False)
+    expires_at = models.DateTimeField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    # Who made or revoked a token, and when. Never the hash.
+    history = HistoricalRecords(
+        excluded_fields=["token_hash", "created_at", "updated_at"]
+    )
+
+    def __str__(self):
+        return f"Export token of {self.user}"
+
+    @staticmethod
+    def hash(token):
+        return hashlib.sha256(token.encode()).hexdigest()
+
+    @classmethod
+    def issue(cls, user):
+        """Make the user's token, in place of the one they had. Returns it:
+        the only time it exists outside the caller's hands."""
+        token = "cbl_" + secrets.token_urlsafe(32)
+        cls.objects.update_or_create(
+            user=user,
+            defaults={
+                "token_hash": cls.hash(token),
+                "expires_at": timezone.now() + cls.LIFETIME,
+            },
+        )
+        return token
