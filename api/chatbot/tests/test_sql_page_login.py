@@ -15,6 +15,8 @@ from django.conf import settings
 from django.core.management import call_command
 from django.db import connection
 
+from chatbot.admin_studies import EXPORT_FILES
+from chatbot.models import Bot, Persona
 from chatbot.services.db_logins import drop_login
 
 from .test_db_logins import _cannot_connect, _connect, _refused
@@ -29,6 +31,12 @@ STUDY_DATA = (
     "chatbot_bot",
     "chatbot_persona",
 )
+
+
+def test_the_tables_are_the_participant_data_and_bots_and_personas():
+    models = (*(model for _filename, model in EXPORT_FILES), Bot, Persona)
+    assert set(STUDY_DATA) == {m._meta.db_table for m in models}  # noqa: SLF001
+    assert settings.SQL_PAGE_TABLES == STUDY_DATA
 
 
 @pytest.fixture

@@ -277,6 +277,16 @@ DATABASES["explorer"] = {
 # Its password is worked out from SECRET_KEY: nothing new to store, every app
 # server gets the same one, and it changes when SECRET_KEY does. The name is
 # not the Database access page's per-person pattern (dbx_u<user id>).
+# The tables: the participant data, and the bots and personas it refers to. No
+# column of these holds a key, token or password.
+SQL_PAGE_TABLES = (
+    "chatbot_conversation",
+    "chatbot_utterance",
+    "chatbot_keystroke",
+    "chatbot_surveyresponse",
+    "chatbot_bot",
+    "chatbot_persona",
+)
 SQL_PAGE_LOGIN = {
     "USER": "dbx_sqlpage",
     "PASSWORD": hmac.new(
