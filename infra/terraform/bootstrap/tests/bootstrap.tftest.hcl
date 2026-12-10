@@ -286,3 +286,22 @@ run "boundaries_allow_reading_the_environment_stack_template" {
     error_message = "each boundary must allow cloudformation:Get* on its own environment's tagged stacks"
   }
 }
+
+# An Elastic Beanstalk environment update reads the access settings of the
+# uploaded bundle with the caller's credentials. Without this the update is
+# rolled back ("You do not have permission to perform the 's3:GetObjectAcl'
+# action").
+run "boundaries_allow_reading_the_bundle_access_settings" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for e in ["production", "test"] : anytrue([
+        for st in jsondecode(aws_iam_policy.this["boundary-${e}"].policy).Statement :
+        st.Effect == "Allow" && contains(flatten([st.Action]), "s3:GetObject*") &&
+        anytrue([for r in flatten([st.Resource]) : endswith(r, "-${e}/*") && strcontains(r, ":::elasticbeanstalk-*/")])
+      ])
+    ])
+    error_message = "each boundary must allow s3:GetObject* on its own environment's Elastic Beanstalk bundles"
+  }
+}
