@@ -9,11 +9,16 @@ Conventions:
 
 import subprocess
 import uuid
+from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from django.contrib.auth.models import Permission, User
+from django.utils import timezone
 
-from chatbot.models import Bot, Conversation, Model
+from chatbot.models import Bot, Conversation, DatabaseAccess, Model
+
+RIGHT = "use_database_access"
 
 
 @pytest.fixture
@@ -122,5 +127,22 @@ def ssh_keygen(tmp_path):
             check=True,
         )
         return (tmp_path / "key.pub").read_text().strip()
+
+    return _make
+
+
+@pytest.fixture
+def make_access(db, ssh_keygen):
+    """Factory: a user holding the right, with a record that expires tomorrow."""
+
+    def _make(username="ada", **kwargs):
+        user = User.objects.create_user(username, f"{username}@example.org")
+        user.user_permissions.add(Permission.objects.get(codename=RIGHT))
+        defaults = {
+            "public_key": " ".join(ssh_keygen("-t", "ed25519").split(" ")[:2]),
+            "ip": "203.0.113.7",
+            "expires_at": timezone.now() + timedelta(days=1),
+        }
+        return DatabaseAccess.objects.create(user=user, **{**defaults, **kwargs})
 
     return _make
