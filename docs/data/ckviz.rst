@@ -40,6 +40,7 @@ The token
 - You have one token. A new token ends the old one.
 - If you lose it, or someone else may have seen it, press **Revoke my token**
   or make a new one. The old one stops working at once.
+- If you change your password, the token stops working. Make a new one.
 - The token gets only what your account may export at that moment. If your
   account is deactivated or loses the role, the token gets nothing.
 - Every download is in the access log, with your name and the study.
@@ -87,7 +88,8 @@ If it does not work
    * - ckviz says
      - What to do
    * - ``HTTP 401``
-     - The token is wrong, expired or revoked, or ckviz did not get it. Check
+     - The token is wrong, expired or revoked, you changed your password,
+       or ckviz did not get it. Check
        that you ran ``export`` in the terminal you start ckviz from. If
        unsure, make a new token.
    * - ``HTTP 403``
