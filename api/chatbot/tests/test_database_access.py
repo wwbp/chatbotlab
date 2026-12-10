@@ -14,32 +14,13 @@ from django.core.exceptions import ValidationError
 from django.utils import timezone
 
 from chatbot.models import DatabaseAccess
+from chatbot.tests.conftest import RIGHT
 
 pytestmark = pytest.mark.django_db
 
 
 def _right():
-    return Permission.objects.get(
-        content_type__app_label="chatbot", codename="use_database_access"
-    )
-
-
-@pytest.fixture
-def make_access(ssh_keygen):
-    """Factory: a user holding the right, with a record that expires tomorrow."""
-    key = " ".join(ssh_keygen("-t", "ed25519").split(" ")[:2])
-
-    def _make(username="ada", **kwargs):
-        user = User.objects.create_user(username, f"{username}@example.org")
-        user.user_permissions.add(_right())
-        defaults = {
-            "public_key": key,
-            "ip": "203.0.113.7",
-            "expires_at": timezone.now() + timedelta(days=1),
-        }
-        return DatabaseAccess.objects.create(user=user, **{**defaults, **kwargs})
-
-    return _make
+    return Permission.objects.get(codename=RIGHT)
 
 
 def test_active_holds_a_current_record(make_access):
