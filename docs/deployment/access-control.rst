@@ -26,7 +26,7 @@ access to every bot and every study.
      - —
    * - **Data viewer**
      - View
-     - View and export
+     - View, export, and read-only SQL in the browser
      - —
    * - **Superuser**
      - Everything, including delete

@@ -312,10 +312,17 @@ EXPLORER_DEFAULT_CONNECTION = "explorer"
 # so it never holds more than the study-data tables, on either connection.
 # (These are prefixes: a table named chatbot_bot_... is listed too.)
 EXPLORER_SCHEMA_INCLUDE_TABLE_PREFIXES = SQL_PAGE_TABLES
-# Superusers only, for now.
-EXPLORER_PERMISSION_VIEW = EXPLORER_PERMISSION_CHANGE = lambda request: (
-    request.user.is_active and request.user.is_superuser
-)
+
+
+# Superusers and the Data viewer role: the rule of the exports.
+def _may_use_sql_page(request):
+    # Imported here: the apps are not loaded yet when settings are read.
+    from chatbot.admin_database_access import may_use_sql_page
+
+    return may_use_sql_page(request)
+
+
+EXPLORER_PERMISSION_VIEW = EXPLORER_PERMISSION_CHANGE = _may_use_sql_page
 # CSV with the admin exports' formula escaping, and JSON. Not the package's
 # Excel exporter, which it adds by itself when xlsxwriter is installed.
 EXPLORER_DATA_EXPORTERS = [
