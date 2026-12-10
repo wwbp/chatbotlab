@@ -10,8 +10,9 @@ This hands participant data to whoever holds a token, so:
   whom the Conversation and the Utterance admin both let export.
 - The token is read from the Authorization header and nowhere else. A URL is
   kept in server logs, proxies and shell history.
-- A token that is missing, malformed, unknown, expired or revoked gets one
-  and the same 401, before the study is looked at.
+- A token that is missing, malformed, unknown, expired, revoked or older
+  than the user's password gets one and the same 401, before the study is
+  looked at.
 - Every answer to a known user goes in the access log (the middleware does
   not see this path: there is no session). A refused token does not: anyone
   on the internet could fill the table. It goes to the application log.
@@ -62,7 +63,8 @@ def may_export_corpus(request):
 
 
 def _token_user(request):
-    """The user whose unexpired token the request carries, or None."""
+    """The user whose token the request carries, or None: no such token, it
+    has expired, or the user's password has changed since it was made."""
     scheme, _, token = request.headers.get("Authorization", "").partition(" ")
     if scheme.lower() != "bearer" or not token:
         return None
@@ -75,7 +77,13 @@ def _token_user(request):
     # The database compares with its collation (case does not count) and may
     # stop at the first differing byte; this comparison is exact and takes
     # the same time whatever differs.
-    if found and hmac.compare_digest(found.token_hash, digest):
+    if (
+        found
+        and hmac.compare_digest(found.token_hash, digest)
+        and hmac.compare_digest(
+            found.password_fingerprint, found.user.get_session_auth_hash()
+        )
+    ):
         return found.user
     return None
 

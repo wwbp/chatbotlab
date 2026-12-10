@@ -938,6 +938,13 @@ class ExportToken(models.Model):
 
     The token only says who is asking. What they may export is decided from
     their account at every request, so the record alone opens nothing.
+
+    A password change ends the token, as it ends the user's sessions, and by
+    the same means: the record keeps Django's session auth hash (an HMAC of
+    the password hash under SECRET_KEY) from when the token was made, and
+    corpus_export compares it at every request. Nothing has to notice the
+    change, so no way of writing a password can be missed. Rotating
+    SECRET_KEY ends every token too, as it signs everyone out.
     """
 
     LIFETIME = timedelta(days=30)
@@ -946,12 +953,18 @@ class ExportToken(models.Model):
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="export_token"
     )
     token_hash = models.CharField(max_length=64, unique=True, editable=False)
+    password_fingerprint = models.CharField(max_length=64, editable=False)
     expires_at = models.DateTimeField()
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     # Who made or revoked a token, and when. Never the hash.
     history = HistoricalRecords(
-        excluded_fields=["token_hash", "created_at", "updated_at"]
+        excluded_fields=[
+            "token_hash",
+            "password_fingerprint",
+            "created_at",
+            "updated_at",
+        ]
     )
 
     def __str__(self):
@@ -970,6 +983,7 @@ class ExportToken(models.Model):
             user=user,
             defaults={
                 "token_hash": cls.hash(token),
+                "password_fingerprint": user.get_session_auth_hash(),
                 "expires_at": timezone.now() + cls.LIFETIME,
             },
         )
