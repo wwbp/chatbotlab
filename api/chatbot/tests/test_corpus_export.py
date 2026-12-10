@@ -14,6 +14,8 @@ Coverage:
   - only that study, and the same condition and date filters as the Studies page
   - 401, with one and the same answer, for: no header, another scheme, an
     unknown, expired or revoked token, and a token in the URL
+  - a password change (by the user, by an admin, or written straight to the
+    database) ends the token, with that same 401
   - 403 when the token's user may not export now: deactivated, no longer
     staff, role taken away, or only one of the two tables
   - 400 without a study, 404 for an unknown one, 405 for anything but GET
@@ -236,6 +238,45 @@ def test_403_when_the_user_may_not_export_now(viewer, token, studies, change):
     assert b"hello" not in response.content
     # Still 403, not 404: what exists is not their business either.
     assert _get(token, "study_name=no+such+study").status_code == 403
+
+
+def _set_password(user):
+    user.set_password("a new passphrase 1")
+    user.save()
+
+
+def _admin_changes_password(user):
+    admin = User.objects.create_superuser("root", "root@example.org", "pw")
+    client = Client()
+    client.force_login(admin)
+    response = client.post(
+        f"/api/admin/auth/user/{user.pk}/password/",
+        {"password1": "a new passphrase 2", "password2": "a new passphrase 2"},
+    )
+    assert response.status_code == 302
+
+
+def _raw_hash_write(user):
+    # No signal and no save(): whatever writes the column, the token ends.
+    User.objects.filter(pk=user.pk).update(password="!unusable")
+
+
+@pytest.mark.parametrize(
+    "change", [_set_password, _admin_changes_password, _raw_hash_write]
+)
+def test_a_password_change_ends_the_token(viewer, token, studies, change):
+    """Someone who changes a password because it leaked expects everything
+    made under the old one to stop working, as their sessions do."""
+    assert _get(token).status_code == 200
+
+    change(viewer)
+
+    refused = _get(token)
+    assert refused.status_code == 401
+    assert refused.content == _get("not-a-token").content
+    # A token made after the change works.
+    viewer.refresh_from_db()
+    assert _get(ExportToken.issue(viewer)).status_code == 200
 
 
 def test_config_editor_gets_403(studies):
