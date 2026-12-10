@@ -76,6 +76,11 @@ ALLOWLIST = [
     ("infra/terraform/README.md", LIVE_EB, "what Terraform does not manage"),
     (".github/workflows/deploy-infrastructure.yml", LIVE_EB, "same, in the header"),
     ("infra/terraform/bootstrap/iam/*.json", LIVE_EB, "guardrail Deny lists"),
+    (
+        "infra/terraform/tests/boundary-baseline/*.json",
+        LIVE_EB,
+        "the same Deny lists, as live on 2026-12-10",
+    ),
     ("infra/terraform/tests/check_workflows.py", LIVE_EB, "tests those Denies"),
     ("api/chatbot/tests/test_naming.py", [r".*"], "this test names them on purpose"),
 ]
