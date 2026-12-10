@@ -50,6 +50,11 @@ bot configuration snapshot are not exported, because they are several
 kilobytes per row; they are on each row's page in the admin and in the
 database.
 
+For ckviz
+---------
+
+ckviz can download a study by itself, as a ConvoKit corpus. See :doc:`ckviz`.
+
 Reading the files
 -----------------
 
