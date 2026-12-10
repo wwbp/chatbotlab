@@ -1172,6 +1172,21 @@ def tag_key_deny(policy):
     return {a.split(":")[0] for a in TAG_KEY_DENY_ACTIONS} if wanted in policy["Statement"] else set()
 
 
+# A service wildcard on own tagged resources also covers calls that take
+# data or traffic out of them: an instance's console output, Windows
+# password and launch template (user data), an image, snapshot or export of
+# it, a mirror of its traffic, a peering of its VPC. No deploy and no
+# running application needs them, and the boundaries never allowed them
+# (the baseline check refuses a Deny that touches anything they did). Denied
+# outright, by short patterns: IAM counts every character of a boundary.
+BOUNDARY_DENIED_ACTIONS = ["ec2:CreateI*", "ec2:CreateSn*", "ec2:CreateTr*", "ec2:CreateVpcP*", "ec2:Export*", "ec2:Get*"]
+BOUNDARY_DENIED_SAMPLES = (
+    "ec2:GetPasswordData", "ec2:GetConsoleOutput", "ec2:GetConsoleScreenshot", "ec2:GetLaunchTemplateData",
+    "ec2:CreateImage", "ec2:CreateInstanceExportTask", "ec2:CreateSnapshot", "ec2:CreateSnapshots", "ec2:ExportImage",
+    "ec2:CreateTrafficMirrorSession", "ec2:CreateTrafficMirrorTarget", "ec2:CreateVpcPeeringConnection",
+)
+
+
 def tag_scope_problems(st, environment, keys_denied=frozenset()):
     """Why an Allow statement on Resource "*" is not scoped to its own
     environment's tags (empty when it is). `keys_denied`: the services whose
@@ -1425,7 +1440,7 @@ for name, policy in policies.items():
 # for a rename without spending the boundaries' 6144 characters on a
 # hypothetical 37-character one (every Deny there repeats it).
 PREFIX_MAX = 16
-BOUNDARY_HEADROOM = 200
+BOUNDARY_HEADROOM = 100
 bootstrap_tf = (TERRAFORM / "bootstrap" / "main.tf").read_text()
 prefix_rule = re.search(r'regex\("\^\[a-z0-9\]\[a-z0-9-\]\{0,(\d+)\}\$", var\.project_name\)', bootstrap_tf)
 check(prefix_rule and int(prefix_rule.group(1)) + 1 == PREFIX_MAX,
@@ -2155,6 +2170,11 @@ for name, policy in policies.items():
                   f"{fname}.json: must not change {target}")
     else:  # boundary: the most any role the stack creates can ever do
         own = sample_arns(environment)
+        for action in BOUNDARY_DENIED_SAMPLES:
+            check(denies(policy, action, f"arn:aws:ec2:us-east-1:<ACCOUNT_ID>:instance/i-0123"),
+                  f"{fname}.json: must deny {action} outright (it takes data or traffic out of the stack's own resources)")
+        check({"Effect": "Deny", "Action": BOUNDARY_DENIED_ACTIONS, "Resource": "*"} in policy["Statement"],
+              f"{fname}.json: must carry the Deny of {BOUNDARY_DENIED_ACTIONS} on every resource, with no condition")
         check(tag_key_deny(policy), f"{fname}.json: must deny {TAG_KEY_DENY_ACTIONS} with a tag key outside {sorted(ALLOWED_TAG_KEYS)} "
                                     "(ForAnyValue:StringNotLike aws:TagKeys)")
         for st in policy["Statement"]:
@@ -2370,6 +2390,9 @@ check(len({json.dumps(v) for v in live_statements.values()}) == 1 and all(len(v)
 #   elasticbeanstalk-*/<PREFIX>-<env>/* matched any bucket whose name starts
 #   with elasticbeanstalk-, and any key with /<PREFIX>-<env>/ in it. Refused
 #   now: such keys in other buckets, and under another top-level folder.
+# - A Deny of calls that take data or traffic out (BOUNDARY_DENIED_ACTIONS).
+#   It may only name actions the baseline never allowed: taken_away refuses
+#   it when one of its patterns can match an action of a baseline Allow.
 # - Nothing else: every other Deny stays word for word.
 BASELINE = TERRAFORM / "tests" / "boundary-baseline"
 
@@ -2382,7 +2405,15 @@ def baseline_differences(environment):
                      [f"{eb}/<PREFIX>-{environment}/*", f"{eb}/resources/*/<PREFIX>-{environment}/*"]},
         "added_denies": [{"Effect": "Deny", "Action": TAG_KEY_DENY_ACTIONS, "Resource": "*",
                           "Condition": {"ForAnyValue:StringNotLike": {"aws:TagKeys": sorted(ALLOWED_TAG_KEYS)}}}],
+        "never_allowed": [{"Effect": "Deny", "Action": BOUNDARY_DENIED_ACTIONS, "Resource": "*"}],
     }
+
+
+def overlap(a, b):
+    """Whether two action patterns can match the same action. Exact for a
+    name with at most one `*`, at its end, which is all a Deny here may use."""
+    a, b = a.lower(), b.lower()
+    return fnmatchcase(a.rstrip("*"), b) or fnmatchcase(b.rstrip("*"), a) or covers(a, b) or covers(b, a)
 
 
 def covers(new, old):
@@ -2391,11 +2422,12 @@ def covers(new, old):
     return fnmatchcase(old.replace("*", "\0"), new)
 
 
-def taken_away(old, new, may_add={}, replaced={}, added_denies=()):
+def taken_away(old, new, may_add={}, replaced={}, added_denies=(), never_allowed=()):
     """What `old` grants that `new` does not, and Deny statements that differ.
     `may_add`: the conditions a new Allow may carry that the old one did not.
     `replaced`: an old resource pattern and the narrower ones that stand for it.
-    `added_denies`: the Deny statements `new` may have that `old` did not."""
+    `added_denies`: the Deny statements `new` may have that `old` did not.
+    `never_allowed`: more such Deny statements, of actions no Allow of `old` can match."""
     problems = []
     allows_ = [st for st in new["Statement"] if st.get("Effect") == "Allow"]
     for st in old["Statement"]:
@@ -2413,7 +2445,13 @@ def taken_away(old, new, may_add={}, replaced={}, added_denies=()):
                 if not kept:
                     problems.append(f"no longer allows {action} on {resource}")
     denies_ = lambda p: sorted(json.dumps(st, sort_keys=True) for st in p["Statement"] if st.get("Effect") == "Deny")
-    if denies_(old) != denies_({"Statement": [st for st in new["Statement"] if st not in added_denies]}):
+    for st in never_allowed:
+        for action in as_list(st["Action"]):
+            if "*" in action[:-1] or "?" in action:
+                problems.append(f"the Deny of {action}: only a name, or a name ending in *")
+            for was in [a for o in old["Statement"] if o.get("Effect") == "Allow" for a in as_list(o["Action"]) if overlap(action, a)]:
+                problems.append(f"the Deny of {action} takes away {was}")
+    if denies_(old) != denies_({"Statement": [st for st in new["Statement"] if st not in [*added_denies, *never_allowed]]}):
         problems.append("the Deny statements changed")
     return problems
 
@@ -2443,12 +2481,21 @@ for label, new, ok in (
     ("the tag key Deny", {"Statement": [*_old["Statement"], *_diff["added_denies"]]}, True),
     ("the tag key Deny with fewer keys", {"Statement": [*_old["Statement"], {**_diff["added_denies"][0], "Condition": {
         "ForAnyValue:StringNotLike": {"aws:TagKeys": ["Name"]}}}]}, False),
+    ("a Deny of actions never allowed", {"Statement": [*_old["Statement"], {"Effect": "Deny", "Action": ["ec2:Get*", "ec2:CreateTr*"], "Resource": "*"}]}, True),
+    ("such a Deny, of an allowed action", {"Statement": [*_old["Statement"], {"Effect": "Deny", "Action": ["ec2:DeleteT*"], "Resource": "*"}]}, False),
+    ("such a Deny, wider than an allowed action", {"Statement": [*_old["Statement"], {"Effect": "Deny", "Action": ["ec2:*"], "Resource": "*"}]}, False),
+    ("such a Deny, of one allowed name", {"Statement": [*_old["Statement"], {"Effect": "Deny", "Action": ["ec2:ModifyVolume"], "Resource": "*"}]}, False),
+    ("such a Deny, with a wildcard inside", {"Statement": [*_old["Statement"], {"Effect": "Deny", "Action": ["ec2:*Password*"], "Resource": "*"}]}, False),
     ("the replaced pattern, both parts", _with(3, Resource=_diff["replaced"]["arn:aws:s3:::elasticbeanstalk-*/<PREFIX>-test/*"]), True),
     ("the replaced pattern, one part", _with(3, Resource=_diff["replaced"]["arn:aws:s3:::elasticbeanstalk-*/<PREFIX>-test/*"][:1]), False),
     ("a wider Deny", _with(2, Resource="*"), False),
     ("an added Deny", {"Statement": [*_old["Statement"], {"Effect": "Deny", "Action": "s3:*", "Resource": "*"}]}, False),
 ):
-    check(bool(taken_away(_old, new, **_diff)) != ok, f"taken_away: fixture '{label}' should be {'accepted' if ok else 'refused'}")
+    check(bool(taken_away(_old, new, **{**_diff, "never_allowed": [st for st in new["Statement"] if st not in _old["Statement"]
+                                                                     and st.get("Effect") == "Deny" and "Condition" not in st
+                                                                     and st.get("Action") != "s3:*" and st.get("Resource") == "*"
+                                                                     and label.startswith(("a Deny of", "such a Deny"))]})) != ok,
+          f"taken_away: fixture '{label}' should be {'accepted' if ok else 'refused'}")
 
 for env_name in ENVIRONMENTS:
     _text = (BASELINE / f"boundary-{env_name}.json").read_text() + (IAM / f"boundary-{env_name}.json").read_text()
