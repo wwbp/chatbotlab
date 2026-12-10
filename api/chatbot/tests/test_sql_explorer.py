@@ -249,9 +249,15 @@ def test_the_same_request_from_a_superuser_shows_the_row(name, superuser):
     assert ALL_ROW in response.content
 
 
-def test_pages_that_show_a_saved_query_without_running_it(viewer):
-    """The SQL text is shown (as in the log); no row, and no table list."""
-    for page in (f"play/?query_id={_saved()}", f"{_saved()}/?show=0"):
+def test_pages_that_show_a_saved_query_without_running_it(viewer, superuser):
+    """They put the connection's table list in the page: refused, until a
+    superuser's visit has cached that list. Then the SQL text is shown (as in
+    the log), with no row and no table outside the study data."""
+    pages = (f"play/?query_id={_saved()}", f"{_saved()}/?show=0")
+    for page in pages:
+        assert viewer.get(EXPLORER + page).status_code == 403
+    superuser.get(EXPLORER + pages[0])
+    for page in pages:
         response = viewer.get(EXPLORER + page)
         assert response.status_code == 200
         assert ALL_ROW not in response.content
