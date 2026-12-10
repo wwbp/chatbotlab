@@ -13,7 +13,8 @@
         "Utterances": "view",
         "Survey responses": "view",
         "Keystrokes": "view",
-        "Avatars": "view"
+        "Avatars": "view",
+        "Database access": "view"
       },
       "Oversight": {
         "Access logs": "view",
@@ -37,7 +38,8 @@
       "/api/admin/chatbot/utterance/",
       "/api/admin/chatbot/surveyingesttoken/",
       "/api/admin/chatbot/accesslog/",
-      "/api/admin/auth/user/"
+      "/api/admin/auth/user/",
+      "/api/admin/database-access/"
     ]
   },
   "data_viewer": {
@@ -61,7 +63,8 @@
       "/api/admin/chatbot/persona/add/",
       "/api/admin/chatbot/surveyingesttoken/",
       "/api/admin/chatbot/accesslog/",
-      "/api/admin/auth/user/"
+      "/api/admin/auth/user/",
+      "/api/admin/database-access/"
     ]
   }
 }
