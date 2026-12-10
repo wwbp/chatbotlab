@@ -827,6 +827,11 @@ LIVE_EB_ENVIRONMENT_IDS = ("e-hi2xupzzmm", "e-mfxtjckzpm")
 # 2026-12-04). Their folders sit next to ours in the shared bucket, and a
 # write there would change the code those sites run.
 OTHER_EB_ENVIRONMENT_IDS = ("e-nc3yrdpgpm", "e-4ccbtecffr", "e-dphttajwbr")
+# The stack's own Elastic Beanstalk environment, where a boundary names it.
+# Only production's does: only production has a deploy workflow
+# (production.yml). A rebuilt environment gets a new id: change it here and
+# in boundary-production.json, then apply bootstrap/ again.
+OWN_EB_ENVIRONMENT_ID = {"production": "e-zkzmvdcb3g"}
 # A grant only Elastic Beanstalk can use, acting for the role (aws:CalledVia).
 via_eb = lambda st: (st.get("Condition", {}).get("ForAnyValue:StringEquals", {}).get("aws:CalledVia")
                      == "elasticbeanstalk.amazonaws.com")
@@ -2188,6 +2193,70 @@ for name, policy in policies.items():
                     *(f"resources/environments/e-abc123/_runtime/_versions/<PREFIX>-{o}/app-1" for o in others if o != "staging")):
             check(denies(policy, "s3:GetObject", f"{EB_BUCKET}/{key}"),
                   f"{fname}.json: must deny the deployed bundle '{key}' (live deployment or other environment)")
+        # A version deploy by the stack's deploy role (production.yml:
+        # update-environment). Elastic Beanstalk works in the shared bucket
+        # with the caller's permissions, and the boundary refused it
+        # ("You do not have permission to perform the 's3:GetObjectAcl'
+        # action", 2026-12-10, with s3:GetObject* on the bundle already
+        # allowed). S3 does not say on which object and CloudTrail does not
+        # record object calls, so the boundary allows what the same update
+        # used when an administrator ran it, and nothing else in the bucket:
+        # - the bucket's settings, read only (CloudTrail: GetBucketPolicy);
+        # - the bucket's marker file, read only;
+        # - ACL writes on the application's own keys (the bundle copy under
+        #   _runtime/_versions/<application>/ carries a READ grant);
+        # - the stack's own environment folder, by its id (the update wrote
+        #   _runtime/versions/manifest_* there).
+        _marker = f"{EB_BUCKET}/.elasticbeanstalk"
+        _copy = f"{EB_BUCKET}/resources/environments/e-abc123/_runtime/_versions/<PREFIX>-{environment}/app-1"
+        for action, arn in (("s3:GetBucketPolicy", EB_BUCKET), ("s3:GetBucketLocation", EB_BUCKET), ("s3:ListBucket", EB_BUCKET),
+                            ("s3:GetObject", _marker), ("s3:GetObjectAcl", _marker),
+                            *((a, k) for k in (_copy, own["eb-version"])
+                              for a in ("s3:GetObject", "s3:GetObjectAcl", "s3:PutObject", "s3:PutObjectAcl", "s3:DeleteObject"))):
+            check(allows(policy, action, arn), f"{fname}.json: a version deploy needs {action} on {arn}")
+        for action in ("s3:PutObject", "s3:PutObjectAcl", "s3:DeleteObject"):
+            check(not allows(policy, action, _marker), f"{fname}.json: must not allow {action} on the shared marker file")
+        for action in ("s3:PutBucketPolicy", "s3:DeleteBucketPolicy", "s3:DeleteBucket", "s3:PutBucketAcl", "s3:PutBucketPublicAccessBlock",
+                       "s3:PutBucketOwnershipControls", "s3:PutLifecycleConfiguration", "s3:PutBucketVersioning"):
+            check(not allows(policy, action, EB_BUCKET), f"{fname}.json: must not allow {action} on the shared elasticbeanstalk bucket")
+        _own_id = OWN_EB_ENVIRONMENT_ID.get(environment)
+        _folder = lambda env_id: f"{EB_BUCKET}/resources/environments/{env_id}"
+        _env_actions = ("s3:GetObject", "s3:GetObjectAcl", "s3:PutObject", "s3:PutObjectAcl", "s3:DeleteObject")
+        if _own_id:
+            for key in ("_runtime/versions/manifest_1", "_runtime/immutable_deployment_versions/manifest_1"):
+                for action in _env_actions:
+                    check(allows(policy, action, f"{_folder(_own_id)}/{key}"),
+                          f"{fname}.json: a version deploy needs {action} on {key} in its own environment folder {_own_id}")
+        # Every other environment's folder, those that exist today and one
+        # made later: only the manifest read above. A write there would
+        # change the code another site runs.
+        for env_id in (*LIVE_EB_ENVIRONMENT_IDS, *OTHER_EB_ENVIRONMENT_IDS, "e-new0000000",
+                       *(i for e, i in OWN_EB_ENVIRONMENT_ID.items() if e != environment)):
+            for key in ("_runtime/versions/manifest_1", "_runtime/immutable_deployment_versions/manifest_1",
+                        "_runtime/_versions/meetlab-v2/app-1", "_runtime/_embedded_extensions/meetlab-v2/0a1b", "x"):
+                for action in _env_actions:
+                    check(not allows(policy, action, f"{_folder(env_id)}/{key}") or (action, key) == ("s3:GetObject", "_runtime/versions/manifest_1"),
+                          f"{fname}.json: must not allow {action} on '{key}' in another environment's folder {env_id}")
+        # Exactly these places in the shared bucket, so a later edit cannot
+        # widen one quietly: each needs a decision here.
+        _shared = {
+            f"arn:aws:s3:::elasticbeanstalk-*/<PREFIX>-{environment}/*": None,  # the application's own keys
+            "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>": None,  # the bucket: bucket actions only apply
+            "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/*/_runtime/versions/manifest_*": ["s3:GetObject"],
+            "arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/.elasticbeanstalk": ["s3:GetObject*"],
+            **({f"arn:aws:s3:::elasticbeanstalk-*-<ACCOUNT_ID>/resources/environments/{_own_id}/*": None} if _own_id else {}),
+        }
+        for st in policy["Statement"]:
+            for r in as_list(st.get("Resource", [])) if st.get("Effect") == "Allow" else []:
+                if not (r.startswith("arn:aws:s3:::") and ("elasticbeanstalk" in r or fnmatchcase(EB_BUCKET, r)
+                                                           or fnmatchcase(f"{EB_BUCKET}/x/y", r))):
+                    continue
+                check(r in _shared, f"{fname}.json: '{r}' is not a known place in the shared elasticbeanstalk bucket")
+                check(_shared.get(r) in (None, as_list(st["Action"])),
+                      f"{fname}.json: '{r}' may only be allowed {_shared.get(r)}, in a statement of its own")
+        _s3 = sorted({a for st in policy["Statement"] if st.get("Effect") == "Allow" for a in as_list(st["Action"]) if a.startswith("s3:")})
+        check(_s3 == ["s3:DeleteObject", "s3:GetBucket*", "s3:GetObject", "s3:GetObject*", "s3:ListBucket", "s3:PutObject*"],
+              f"{fname}.json: the S3 actions are object reads, writes and deletes, and bucket reads; got {_s3}")
         for action in ("iam:CreateRole", "iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:CreatePolicyVersion",
                        "iam:CreateUser", "iam:CreateAccessKey"):
             check(not allows(policy, action, "arn:aws:iam::<ACCOUNT_ID>:role/<PREFIX>-x"),

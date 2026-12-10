@@ -305,3 +305,42 @@ run "boundaries_allow_reading_the_bundle_access_settings" {
     error_message = "each boundary must allow s3:GetObject* on its own environment's Elastic Beanstalk bundles"
   }
 }
+
+# The same update then works in the shared elasticbeanstalk bucket with the
+# caller's credentials: it reads the bucket policy and the bucket's marker
+# file (.elasticbeanstalk), and sets an access grant on its copy of the bundle.
+# tests/check_workflows.py checks what must stay refused there.
+run "boundaries_allow_a_version_deploy_in_the_shared_bucket" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for e in ["production", "test"] : anytrue([
+        for st in jsondecode(aws_iam_policy.this["boundary-${e}"].policy).Statement :
+        st.Effect == "Allow" && st.Action == "s3:GetObject*" &&
+        st.Resource == "arn:aws:s3:::elasticbeanstalk-*-123456789012/.elasticbeanstalk"
+      ])
+    ])
+    error_message = "each boundary must allow reading the marker file of the shared bucket, and its access settings"
+  }
+
+  assert {
+    condition = alltrue([
+      for e in ["production", "test"] : anytrue([
+        for st in jsondecode(aws_iam_policy.this["boundary-${e}"].policy).Statement :
+        st.Effect == "Allow" && length(setsubtract(["s3:GetBucket*", "s3:PutObject*"], flatten([st.Action]))) == 0 &&
+        length(setsubtract(["arn:aws:s3:::elasticbeanstalk-*-123456789012", "arn:aws:s3:::elasticbeanstalk-*/chatbotlab-${e}/*"], flatten([st.Resource]))) == 0
+      ])
+    ])
+    error_message = "each boundary must allow reading the shared bucket's settings and setting access grants on its own application's keys"
+  }
+
+  assert {
+    condition = anytrue([
+      for st in jsondecode(aws_iam_policy.this["boundary-production"].policy).Statement :
+      st.Effect == "Allow" && contains(flatten([st.Action]), "s3:PutObject*") &&
+      contains(flatten([st.Resource]), "arn:aws:s3:::elasticbeanstalk-*-123456789012/resources/environments/e-zkzmvdcb3g/*")
+    ])
+    error_message = "production's boundary must allow writing its own environment folder (the deployment manifest)"
+  }
+}
