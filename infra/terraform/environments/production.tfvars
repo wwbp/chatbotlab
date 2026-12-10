@@ -34,3 +34,7 @@ cutover_dns = false
 # Set apart from domain_name: moving the bot.wwbp.org alias to this stack's
 # CloudFront is a cutover step, and the alias cannot be on two distributions.
 site_url = "https://bot.wwbp.org"
+
+# The SSH tunnel server for the "Database access" admin page
+# (docs/deployment/technical-reference.rst, "Database access with a SQL tool").
+database_bastion_enabled = true
