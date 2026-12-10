@@ -2481,21 +2481,23 @@ for label, new, ok in (
     ("the tag key Deny", {"Statement": [*_old["Statement"], *_diff["added_denies"]]}, True),
     ("the tag key Deny with fewer keys", {"Statement": [*_old["Statement"], {**_diff["added_denies"][0], "Condition": {
         "ForAnyValue:StringNotLike": {"aws:TagKeys": ["Name"]}}}]}, False),
-    ("a Deny of actions never allowed", {"Statement": [*_old["Statement"], {"Effect": "Deny", "Action": ["ec2:Get*", "ec2:CreateTr*"], "Resource": "*"}]}, True),
-    ("such a Deny, of an allowed action", {"Statement": [*_old["Statement"], {"Effect": "Deny", "Action": ["ec2:DeleteT*"], "Resource": "*"}]}, False),
-    ("such a Deny, wider than an allowed action", {"Statement": [*_old["Statement"], {"Effect": "Deny", "Action": ["ec2:*"], "Resource": "*"}]}, False),
-    ("such a Deny, of one allowed name", {"Statement": [*_old["Statement"], {"Effect": "Deny", "Action": ["ec2:ModifyVolume"], "Resource": "*"}]}, False),
-    ("such a Deny, with a wildcard inside", {"Statement": [*_old["Statement"], {"Effect": "Deny", "Action": ["ec2:*Password*"], "Resource": "*"}]}, False),
     ("the replaced pattern, both parts", _with(3, Resource=_diff["replaced"]["arn:aws:s3:::elasticbeanstalk-*/<PREFIX>-test/*"]), True),
     ("the replaced pattern, one part", _with(3, Resource=_diff["replaced"]["arn:aws:s3:::elasticbeanstalk-*/<PREFIX>-test/*"][:1]), False),
     ("a wider Deny", _with(2, Resource="*"), False),
     ("an added Deny", {"Statement": [*_old["Statement"], {"Effect": "Deny", "Action": "s3:*", "Resource": "*"}]}, False),
 ):
-    check(bool(taken_away(_old, new, **{**_diff, "never_allowed": [st for st in new["Statement"] if st not in _old["Statement"]
-                                                                     and st.get("Effect") == "Deny" and "Condition" not in st
-                                                                     and st.get("Action") != "s3:*" and st.get("Resource") == "*"
-                                                                     and label.startswith(("a Deny of", "such a Deny"))]})) != ok,
-          f"taken_away: fixture '{label}' should be {'accepted' if ok else 'refused'}")
+    check(bool(taken_away(_old, new, **_diff)) != ok, f"taken_away: fixture '{label}' should be {'accepted' if ok else 'refused'}")
+# A Deny of actions the old policy never allowed, and ones that only look like it.
+for label, actions, ok in (
+    ("actions never allowed", ["ec2:Get*", "ec2:CreateTr*"], True),
+    ("part of an allowed pattern", ["ec2:DeleteT*"], False),
+    ("wider than an allowed pattern", ["ec2:*"], False),
+    ("one allowed name", ["ec2:ModifyVolume"], False),
+    ("a wildcard inside the name", ["ec2:*Password*"], False),
+):
+    _st = {"Effect": "Deny", "Action": actions, "Resource": "*"}
+    check(bool(taken_away(_old, {"Statement": [*_old["Statement"], _st]}, **{**_diff, "never_allowed": [_st]})) != ok,
+          f"taken_away: a Deny of {label} should be {'accepted' if ok else 'refused'}")
 
 for env_name in ENVIRONMENTS:
     _text = (BASELINE / f"boundary-{env_name}.json").read_text() + (IAM / f"boundary-{env_name}.json").read_text()
