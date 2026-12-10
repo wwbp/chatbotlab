@@ -145,6 +145,8 @@ def test_page_offers_the_form_with_the_visitors_address(firewall, monkeypatch):
     assert "bastion.example.org" in html
     assert "tunnel" in html
     assert connection.settings_dict["HOST"] in html
+    # The SSH tunnel is the encryption; the login asks for none of its own.
+    assert "SSL" not in html
 
 
 def test_post_without_a_csrf_token_is_refused(firewall, key):

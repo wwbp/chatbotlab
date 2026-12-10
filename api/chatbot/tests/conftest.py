@@ -197,10 +197,9 @@ def mysql_logins():
 
 
 @pytest.fixture
-def real_logins(settings):
-    """Lets db_logins make real MySQL logins (no TLS needed) and drops them
-    afterwards. CREATE USER commits, so the test needs transaction=True."""
-    settings.DB_LOGIN_REQUIRE_SSL = False
+def real_logins():
+    """Drops the real MySQL logins db_logins made in the test. CREATE USER
+    commits, so the test needs transaction=True."""
     yield
     for name in mysql_logins():
         with connection.cursor() as cursor:

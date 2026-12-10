@@ -29,9 +29,8 @@ def _user_count(username=USER):
 
 
 @pytest.fixture
-def login(settings):
-    """The test login's name; no TLS needed to use it; dropped afterwards."""
-    settings.DB_LOGIN_REQUIRE_SSL = False
+def login():
+    """The test login's name; dropped afterwards."""
     yield USER
     with connection.cursor() as cursor:
         cursor.execute("DROP USER IF EXISTS %s@%s", [USER, "%"])
@@ -157,20 +156,15 @@ def test_creating_again_rotates_the_password(login):
     _connect(login, new).close()
 
 
-def test_login_requires_tls_unless_the_setting_turns_it_off(login, settings):
-    def ssl_type():
-        with connection.cursor() as cursor:
-            cursor.execute("SELECT ssl_type FROM mysql.user WHERE User = %s", [login])
-            return cursor.fetchone()[0]
-
-    create_login(login, [GRANTED])
-    assert ssl_type() == ""
-
-    del settings.DB_LOGIN_REQUIRE_SSL  # production: the setting is not set
+def test_login_is_created_with_no_tls_requirement(login):
+    # People reach the database through an SSH tunnel; see db_logins.py.
     with CaptureQueriesContext(connection) as queries:
         create_login(login, [GRANTED])
-    assert ssl_type() == "ANY"
-    assert any("REQUIRE SSL" in query["sql"] for query in queries)
+
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT ssl_type FROM mysql.user WHERE User = %s", [login])
+        assert cursor.fetchone()[0] == ""
+    assert not any("REQUIRE" in query["sql"] for query in queries)
 
 
 def test_set_tables_swaps_the_grants_and_keeps_the_password(login):
