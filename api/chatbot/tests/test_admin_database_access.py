@@ -578,7 +578,8 @@ def test_failed_save_leaves_an_address_another_active_user_has(
 def test_deleting_the_user_drops_the_login_and_closes_the_address(firewall, key):
     user = _user("grace")
     _save(_client(user), key)
-    assert firewall.rules and mysql_logins()
+    assert firewall.rules
+    assert mysql_logins()
 
     user.delete()
 
