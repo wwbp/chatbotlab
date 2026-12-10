@@ -2196,6 +2196,75 @@ for name, policy in policies.items():
 check(len({json.dumps(v) for v in live_statements.values()}) == 1 and all(len(v) == 3 for v in live_statements.values()),
       "bootstrap/iam: every policy must carry the same three live/OIDC Deny statements")
 
+# --- A boundary change must take nothing away --------------------------------
+# tests/boundary-baseline/ holds both boundaries as they were live in AWS on
+# 2026-12-10 (IAM version v4). The roles the production stack created (the
+# running application's instance role among them) work under them, so a
+# rewrite must still grant every action on every resource they grant. An
+# Allow is kept when a new Allow covers its action and resource patterns and
+# asks for no condition the old one did not. The Deny statements must stay
+# word for word.
+BASELINE = TERRAFORM / "tests" / "boundary-baseline"
+
+
+def covers(new, old):
+    """Whether IAM pattern `new` matches everything pattern `old` matches. A
+    `*` of `old` stands for any text, so only a `*` of `new` can take it."""
+    return fnmatchcase(old.replace("*", "\0"), new)
+
+
+def taken_away(old, new):
+    """What `old` grants that `new` does not, and Deny statements that differ."""
+    problems = []
+    allows_ = [st for st in new["Statement"] if st.get("Effect") == "Allow"]
+    for st in old["Statement"]:
+        if st.get("Effect") != "Allow":
+            continue
+        cond = st.get("Condition", {})
+        for action in as_list(st["Action"]):
+            for resource in as_list(st["Resource"]):
+                kept = any(
+                    all(cond.get(op, {}).get(key) == value for op, entries in n.get("Condition", {}).items()
+                        for key, value in entries.items())
+                    and any(covers(a.lower(), action.lower()) for a in as_list(n["Action"]))
+                    and any(covers(r, resource) for r in as_list(n["Resource"]))
+                    for n in allows_)
+                if not kept:
+                    problems.append(f"no longer allows {action} on {resource}")
+    denies_ = lambda p: sorted(json.dumps(st, sort_keys=True) for st in p["Statement"] if st.get("Effect") == "Deny")
+    if denies_(old) != denies_(new):
+        problems.append("the Deny statements changed")
+    return problems
+
+
+_old = {"Statement": [
+    {"Effect": "Allow", "Action": ["ec2:Delete*", "ec2:Modify*"], "Resource": "*",
+     "Condition": {"StringEquals": {"aws:ResourceTag/Environment": "test"}}},
+    {"Effect": "Allow", "Action": "s3:GetObject", "Resource": "arn:aws:s3:::<PREFIX>-test-*"},
+    {"Effect": "Deny", "Action": "*", "Resource": "arn:aws:s3:::<PREFIX>-production-*"},
+]}
+_with = lambda i, **change: {"Statement": [{**st, **change} if n == i else st for n, st in enumerate(_old["Statement"])]}
+for label, new, ok in (
+    ("the same policy", _old, True),
+    ("a wider action", _with(0, Action="ec2:*"), True),
+    ("a wider resource", _with(1, Resource="arn:aws:s3:::<PREFIX>-*"), True),
+    ("a dropped action", _with(0, Action="ec2:Delete*"), False),
+    ("a narrower action", _with(1, Action="s3:GetObjectAcl"), False),
+    ("a narrower resource", _with(1, Resource="arn:aws:s3:::<PREFIX>-test-data"), False),
+    ("an added condition", _with(1, Condition={"Bool": {"aws:ViaAWSService": "true"}}), False),
+    ("another tag value", _with(0, Condition={"StringEquals": {"aws:ResourceTag/Environment": "production"}}), False),
+    ("a dropped condition", {"Statement": [{k: v for k, v in _old["Statement"][0].items() if k != "Condition"}, *_old["Statement"][1:]]}, True),
+    ("a wider Deny", _with(2, Resource="*"), False),
+    ("an added Deny", {"Statement": [*_old["Statement"], {"Effect": "Deny", "Action": "s3:*", "Resource": "*"}]}, False),
+):
+    check(bool(taken_away(_old, new)) != ok, f"taken_away: fixture '{label}' should be {'accepted' if ok else 'refused'}")
+
+for env_name in ENVIRONMENTS:
+    _text = (BASELINE / f"boundary-{env_name}.json").read_text() + (IAM / f"boundary-{env_name}.json").read_text()
+    check("?" not in _text, f"boundary-{env_name}.json: covers() does not know the '?' wildcard")
+    for problem in taken_away(json.loads((BASELINE / f"boundary-{env_name}.json").read_text()), policies[f"boundary-{env_name}"]):
+        check(False, f"boundary-{env_name}.json: {problem} (allowed by the boundary live on 2026-12-10)")
+
 # The boundary is mandatory: no switch turns it off.
 for name, text in {**all_workflows, "variables.tf": (TERRAFORM / "variables.tf").read_text()}.items():
     check("use_permissions_boundary" not in text, f"{name}: the permissions boundary must not be optional")
