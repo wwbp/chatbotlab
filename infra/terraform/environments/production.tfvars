@@ -41,3 +41,7 @@ site_url = "https://bot.wwbp.org"
 migration_window          = false
 migration_source_snapshot = "chatbotlab-production-migration-source-20261208-2102"
 migration_freeze_time     = "2026-12-08T21:00:27Z"
+
+# The SSH tunnel server for the "Database access" admin page
+# (docs/deployment/technical-reference.rst, "Database access with a SQL tool").
+database_bastion_enabled = true

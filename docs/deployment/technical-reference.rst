@@ -323,7 +323,7 @@ Database access with a SQL tool
 
 The database is private. A researcher who wants their own SQL tool (a VS Code extension, DBeaver, a data tool) connects through the bastion (``infra/terraform/bastion.tf``): a small public server that carries SSH tunnels to the database and does nothing else. Everything between the laptop and the bastion is encrypted by SSH.
 
-Set ``database_bastion_enabled = true`` in the environment's ``.tfvars`` file and run ``deploy-infrastructure.yml`` (plan, then apply). That does not restart the application or the database. The ``database_bastion_host`` output is the SSH host for a tool's "SSH tunnel" settings; the SSH user is ``tunnel``.
+Set ``database_bastion_enabled = true`` in the environment's ``.tfvars`` file and run ``deploy-infrastructure.yml`` (plan, then apply). That restarts the application once, because it adds two environment settings. The database does not restart. The ``database_bastion_host`` output is the SSH host for a tool's "SSH tunnel" settings; the SSH user is ``tunnel``.
 
 Who may use it is decided in the app's "Database access" admin page, not in Terraform:
 
