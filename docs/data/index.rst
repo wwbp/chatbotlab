@@ -13,5 +13,6 @@ directly using SQL tools.
    collected
    viewing
    exporting
+   ckviz
    sql-guis
    schema
