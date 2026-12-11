@@ -27,6 +27,7 @@ GROUPS = (
         "participant-data",
         (
             "chatbot.Studies",  # a page, not a model: see get_app_list
+            "chatbot.CorpusExport",  # a page too
             "chatbot.Conversation",
             "chatbot.Utterance",
             "chatbot.SurveyResponse",
@@ -43,10 +44,15 @@ class ChatbotLabAdminSite(admin.AdminSite):
     def get_urls(self):
         # Imported here: it needs the models, and this module loads before
         # the app registry is ready.
-        from . import admin_database_access, admin_studies
+        from . import admin_corpus_export, admin_database_access, admin_studies
 
         # Ahead of Django's own patterns, which end in a catch-all.
         return [
+            path(
+                "corpus-export/",
+                self.admin_view(admin_corpus_export.corpus_export_page),
+                name="corpus_export",
+            ),
             path(
                 "database-access/",
                 self.admin_view(admin_database_access.database_access_view),
@@ -79,17 +85,25 @@ class ChatbotLabAdminSite(admin.AdminSite):
         }
         # The Studies page summarises conversations, so it is listed for
         # whoever may view those (the same check studies_view makes); the
+        # Corpus export page for whoever may export both tables of a corpus
+        # (export asks for "view": IMPORT_EXPORT_EXPORT_PERMISSION_CODE); the
         # Database access page for whoever holds its right.
-        for name, object_name, url_name, perm in (
-            ("Studies", "Studies", "studies", "chatbot.view_conversation"),
+        for name, object_name, url_name, perms in (
+            ("Studies", "Studies", "studies", ["chatbot.view_conversation"]),
+            (
+                "Corpus export",
+                "CorpusExport",
+                "corpus_export",
+                ["chatbot.view_conversation", "chatbot.view_utterance"],
+            ),
             (
                 "Database access",
                 "DatabaseAccess",
                 "database_access",
-                "chatbot.use_database_access",
+                ["chatbot.use_database_access"],
             ),
         ):
-            if request.user.has_perm(perm):
+            if request.user.has_perms(perms):
                 models[f"chatbot.{object_name}"] = {
                     "name": name,
                     "object_name": object_name,
