@@ -6,17 +6,6 @@ set -e
 echo "Applying database migrations..."
 python manage.py migrate --noinput
 
-# Database access: personal logins work only from the bastion's private
-# address. Before the web server starts, move the logins made for another
-# address (before this setting existed, or for a bastion since replaced), so
-# none stays usable from elsewhere. Nothing to do where the address is not
-# set. Safe on every server; a failure is reported and the 15-minute run
-# below does the same move.
-if [ -n "$DB_BASTION_PRIVATE_IP" ]; then
-  python manage.py expire_database_access --move-logins ||
-    echo "expire_database_access --move-logins failed (exit $?); the next expiry run tries again" >&2
-fi
-
 # Collect static files
 echo "Collecting static files..."
 python manage.py collectstatic --noinput
@@ -31,6 +20,15 @@ if [ -n "$DJANGO_SUPERUSER_PASSWORD" ]; then
   python manage.py createsuperuser --noinput \
     --username "${DJANGO_SUPERUSER_USERNAME:-admin}" \
     --email "${DJANGO_SUPERUSER_EMAIL:-admin@example.com}" || true
+fi
+
+# Database access: personal logins work only from the bastion's private
+# address. Before the web server starts, move the logins made for another
+# address, so none stays usable from elsewhere. Database only, no AWS. A
+# failure is reported and the 15-minute run below does the same move.
+if [ -n "$DB_BASTION_PRIVATE_IP" ]; then
+  python manage.py expire_database_access --move-logins ||
+    echo "expire_database_access --move-logins failed (exit $?); the next expiry run tries again" >&2
 fi
 
 # Database access: every 15 minutes, take away the firewall rules and database

@@ -96,7 +96,6 @@ def test_logins_move_to_the_bastion_before_the_web_server_starts(tmp_path):
     )
 
     move = "python manage.py expire_database_access --move-logins"
-    assert lines[:2] == ["python manage.py migrate --noinput", move]
     assert lines.count(move) == 1
-    assert "web" in lines
+    assert lines.index(move) < lines.index("web")
     assert "--move-logins failed" in stderr
