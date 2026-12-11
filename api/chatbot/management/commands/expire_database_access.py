@@ -14,9 +14,27 @@ class Command(BaseCommand):
         "run again at any time."
     )
 
+    def add_arguments(self, parser):
+        parser.add_argument(
+            "--move-logins",
+            action="store_true",
+            help="Only move the logins. Uses the database alone, not AWS, so "
+            "the server can run it as it starts.",
+        )
+
+    def _move(self, logins):
+        # A login made before the bastion's private address was known, or for
+        # a bastion since replaced, moves to the address logins work from now.
+        for login in sorted(logins):
+            if db_logins.move_login(login):
+                self.stdout.write(f"Moved login {login} to the bastion's address")
+
     def handle(self, *args, **options):
         if not db_firewall.enabled():
             self.stdout.write("Database access is not set up on this deployment.")
+            return
+        if options["move_logins"]:
+            self._move(db_logins.logins())
             return
 
         active = DatabaseAccess.objects.active()
@@ -43,8 +61,4 @@ class Command(BaseCommand):
             db_logins.drop_login(login)
             self.stdout.write(f"Dropped login {login}: no active record uses it")
 
-        # A login made before the bastion's private address was known, or for
-        # a bastion since replaced, moves to the address logins work from now.
-        for login in sorted(in_use):
-            if db_logins.move_login(login):
-                self.stdout.write(f"Moved login {login} to the bastion's address")
+        self._move(in_use)
