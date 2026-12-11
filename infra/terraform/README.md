@@ -668,7 +668,7 @@ terraform -chdir=bootstrap apply bootstrap.tfplan
 A first run adds 11 policies, 3 roles and 9 attachments (and the bucket and
 `backend.hcl`, if new). It must not destroy or replace anything: stop if it
 does. **Re-run plan and apply after any change to `bootstrap/iam/` or
-`bootstrap/main.tf`** (once it is merged): CI checks the files, but only this
+`bootstrap/*.tf`** (once it is merged): CI checks the files, but only this
 step changes the roles. A changed policy shows as an in-place update (IAM
 keeps it as a new default version).
 
@@ -773,6 +773,54 @@ In GitHub (**Settings**):
 Then run the workflow from `main` or a `test/*` branch: environment `test`, action `apply`. The
 test role cannot create the shared state bucket; `bootstrap/` created it
 (or adopted it) above.
+
+### The audit trail (CloudTrail)
+
+`bootstrap/cloudtrail.tf` creates one trail, `<PREFIX>-management-events`,
+for the whole account. A person applies it with the rest of `bootstrap/`.
+
+- **It records** management events, read and write, in every region: who
+  called which AWS API, when, from which address, and the error if AWS
+  refused the call. Global services (IAM, STS, CloudFront) are included.
+- **It does not record** data events: reads and writes of S3 objects, and
+  Lambda invocations. It sends nothing to CloudWatch Logs, so there are no
+  alarms and no Logs Insights queries.
+- **The account is shared.** The trail records every team's API calls, not
+  only ChatbotLab's.
+- **The logs** are in the bucket `<PREFIX>-cloudtrail-<ACCOUNT_ID>`, as
+  gzipped JSON under `AWSLogs/<account id>/CloudTrail/<region>/<yyyy>/<mm>/<dd>/`
+  (`aws s3 ls --recursive s3://<PREFIX>-cloudtrail-<ACCOUNT_ID>/` lists
+  them). A file arrives about five minutes after the call. S3
+  deletes each file after 90 days.
+- **Who can read them:** any user or role in the account whose own policy
+  allows reading every S3 bucket (the administrators, for one). The bucket
+  policy grants nobody else anything. It refuses the roles GitHub Actions and
+  the application use (`<PREFIX>-*` and `github-actions-service-acc`).
+- **Who can stop it:** an administrator. No apply role can: they have no
+  CloudTrail write action and no grant on the bucket.
+
+To look something up you do not need the bucket. `lookup-events` reads the
+last 90 days of management events for one region (global services are in
+`us-east-1`):
+
+```bash
+# Every refused call since a time:
+aws cloudtrail lookup-events --region us-east-1 --start-time 2026-12-09T00:00:00Z \
+  --query 'Events[].CloudTrailEvent' --output json \
+  | jq -c '.[] | fromjson | select(.errorCode) | {eventTime, eventName, errorCode, errorMessage, who: .userIdentity.arn}'
+
+# One API call by name, or everything one role session did:
+aws cloudtrail lookup-events --lookup-attributes AttributeKey=EventName,AttributeValue=UpdateEnvironment --max-results 20
+aws cloudtrail lookup-events --lookup-attributes AttributeKey=Username,AttributeValue=<role session name> --max-results 50
+```
+
+Read the files in the bucket when you need all regions at once, or proof
+that nobody changed the logs:
+
+```bash
+aws cloudtrail get-trail-status --name <PREFIX>-management-events --query '[IsLogging,LatestDeliveryTime,LatestDeliveryError]'
+aws cloudtrail validate-logs --trail-arn arn:aws:cloudtrail:us-east-1:<ACCOUNT_ID>:trail/<PREFIX>-management-events --start-time 2026-12-09T00:00:00Z
+```
 
 ### Secrets in the state file
 
@@ -1083,6 +1131,7 @@ Known limits:
 | File | What it does |
 |---|---|
 | `bootstrap/main.tf` | Creates the S3 bucket for Terraform state. Run once per AWS account. |
+| `bootstrap/cloudtrail.tf` | The account's CloudTrail trail (management events) and its log bucket |
 | `main.tf` | AWS provider (v6.4) and empty S3 backend declaration |
 | `variables.tf` | All input variables with descriptions |
 | `locals.tf` | Shared naming convention and common tags |

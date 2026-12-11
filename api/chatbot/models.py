@@ -1,4 +1,6 @@
+import hashlib
 import secrets
+from datetime import timedelta
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -10,8 +12,8 @@ from simple_history.models import HistoricalRecords
 from .services.db_keys import clean_public_key
 
 # Edit history (who changed what, field by field) is kept only on what staff
-# edit: Bot, Persona, ModerationSettings, SurveyIngestToken and
-# DatabaseAccess. Participant-written models (Conversation, Utterance,
+# edit: Bot, Persona, ModerationSettings, SurveyIngestToken, DatabaseAccess
+# and ExportToken. Participant-written models (Conversation, Utterance,
 # Keystroke, SurveyResponse) deliberately have none: a history row per write
 # would double the largest tables. Avatar is left out for the same reason —
 # AvatarDetailAPIView saves per-conversation Avatar rows on participant
@@ -156,6 +158,16 @@ class Utterance(models.Model):
         blank=True,
         help_text="Full moderation category→score map for the blocked message; null if the message was not blocked",
     )
+
+    class Meta:
+        indexes = [
+            # "Does this conversation have a bot reply?" from the index alone,
+            # without opening the rows (they hold the prompts). The admin's
+            # Session health filter asks it for every conversation.
+            models.Index(
+                fields=["conversation", "speaker_id"], name="utterance_conv_speaker"
+            ),
+        ]
 
     def __str__(self):
         return f"{self.speaker_id}: {self.text[:50]}"
@@ -353,9 +365,17 @@ def conversations_naming(names):
         # MySQL compares two columns, and refuses (error 1267) when the tables
         # differ in collation, as production's do.
         names = list(names.values_list("name", flat=True))
+    # EXISTS, not a join on utterances: the join needs DISTINCT, and DISTINCT
+    # compares every column of every joined row (bot_config is several KB).
+    # On production that made one count take about 12 seconds.
     return Conversation.objects.filter(
-        models.Q(bot_name__in=names) | models.Q(utterances__bot_name__in=names)
-    ).distinct()
+        models.Q(bot_name__in=names)
+        | models.Exists(
+            Utterance.objects.filter(
+                conversation=models.OuterRef("pk"), bot_name__in=names
+            )
+        )
+    )
 
 
 class BotQuerySet(models.QuerySet):
@@ -923,3 +943,66 @@ class DatabaseAccess(models.Model):
     def login_name(self):
         """The user's MySQL login (services/db_logins.py)."""
         return f"dbx_u{self.user_id}"
+
+
+class ExportToken(models.Model):
+    """
+    A user's personal token for GET /api/export/corpus.zip (corpus_export.py),
+    which an analysis tool such as ckviz sends as "Authorization: Bearer ...".
+
+    One per user. Only the SHA-256 of the token is kept, so nobody who reads
+    this table, or a backup of it, can use one. A fast hash is enough: the
+    token is 256 random bits, not a password a person chose.
+
+    The token only says who is asking. What they may export is decided from
+    their account at every request, so the record alone opens nothing.
+
+    A password change ends the token, as it ends the user's sessions, and by
+    the same means: the record keeps Django's session auth hash (an HMAC of
+    the password hash under SECRET_KEY) from when the token was made, and
+    corpus_export compares it at every request. Nothing has to notice the
+    change, so no way of writing a password can be missed. Rotating
+    SECRET_KEY ends every token too, as it signs everyone out.
+    """
+
+    LIFETIME = timedelta(days=30)
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="export_token"
+    )
+    token_hash = models.CharField(max_length=64, unique=True, editable=False)
+    password_fingerprint = models.CharField(max_length=64, editable=False)
+    expires_at = models.DateTimeField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    # Who made or revoked a token, and when. Never the hash.
+    history = HistoricalRecords(
+        excluded_fields=[
+            "token_hash",
+            "password_fingerprint",
+            "created_at",
+            "updated_at",
+        ]
+    )
+
+    def __str__(self):
+        return f"Export token of {self.user}"
+
+    @staticmethod
+    def hash(token):
+        return hashlib.sha256(token.encode()).hexdigest()
+
+    @classmethod
+    def issue(cls, user):
+        """Make the user's token, in place of the one they had. Returns it:
+        the only time it exists outside the caller's hands."""
+        token = "cbl_" + secrets.token_urlsafe(32)
+        cls.objects.update_or_create(
+            user=user,
+            defaults={
+                "token_hash": cls.hash(token),
+                "password_fingerprint": user.get_session_auth_hash(),
+                "expires_at": timezone.now() + cls.LIFETIME,
+            },
+        )
+        return token

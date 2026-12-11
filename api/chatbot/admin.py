@@ -17,7 +17,8 @@ from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.contrib.auth.models import Group, User
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
-from django.db.models import Count, OuterRef, Q, Subquery, Sum
+from django.db.models import Count, Exists, OuterRef, Q, Subquery, Sum
+from django.db.models.functions import Coalesce
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.formats import date_format
@@ -587,7 +588,7 @@ class DateRangeFilter(admin.FieldListFilter):
 class SessionHealthFilter(admin.SimpleListFilter):
     """Find sessions that went wrong, so they can be checked or excluded.
 
-    Relies on the counts ConversationAdmin.get_queryset annotates.
+    "short" relies on the count ConversationAdmin.get_queryset annotates.
     """
 
     title = "Session health"
@@ -602,7 +603,14 @@ class SessionHealthFilter(admin.SimpleListFilter):
 
     def queryset(self, request, queryset):
         if self.value() == "no_reply":
-            return queryset.filter(bot_reply_count=0)
+            # Stops at a conversation's first reply instead of counting all.
+            return queryset.filter(
+                ~Exists(
+                    Utterance.objects.filter(
+                        conversation=OuterRef("pk"), speaker_id="assistant"
+                    )
+                )
+            )
         if self.value() == "short":
             return queryset.filter(message_count__lte=2)
         if self.value() == "no_survey":
@@ -657,16 +665,22 @@ class ConversationAdmin(DataExportMixin, ReadOnlyDataAdmin):
 
     def get_queryset(self, request):
         # Annotated once here so the list, its sort and SessionHealthFilter
-        # need no query per row.
+        # need no query per row. A subquery, not Count("utterances"): that is
+        # a join + GROUP BY over every utterance, which Django cannot drop
+        # from the page's other queries (row count, filter choices, facets,
+        # date drill-down), so each of them paid for it. A subquery they drop,
+        # and the page computes it for its 100 rows only.
+        messages = (
+            Utterance.objects.filter(conversation=OuterRef("pk"))
+            .order_by()
+            .values("conversation")
+            .annotate(n=Count("pk"))
+            .values("n")
+        )
         return (
             super()
             .get_queryset(request)
-            .annotate(
-                message_count=Count("utterances"),
-                bot_reply_count=Count(
-                    "utterances", filter=Q(utterances__speaker_id="assistant")
-                ),
-            )
+            .annotate(message_count=Coalesce(Subquery(messages), 0))
         )
 
     def get_object(self, request, object_id, from_field=None):
@@ -1309,10 +1323,20 @@ class BotAdmin(FormulaSafeExportMixin, HistoryAdmin):
         ),
     )
 
+    @staticmethod
+    def _conversation_count(request, bot):
+        """Bot.conversation_count(), asked once per request: a page needs it
+        for its note and again for its Delete button, and the query reads the
+        two largest tables."""
+        counts = request.__dict__.setdefault("_bot_conversation_counts", {})
+        if bot.pk not in counts:
+            counts[bot.pk] = bot.conversation_count()
+        return counts[bot.pk]
+
     def get_fieldsets(self, request, obj=None):
         """On a bot with conversations, say why it can't be deleted or renamed."""
         fieldsets = super().get_fieldsets(request, obj)
-        n = obj.conversation_count() if obj else 0
+        n = self._conversation_count(request, obj) if obj else 0
         if not n:
             return fieldsets
         (title, options), *rest = fieldsets
@@ -1617,7 +1641,7 @@ class BotAdmin(FormulaSafeExportMixin, HistoryAdmin):
         # conversations (they name their bot, so they would be orphaned).
         if not request.user.is_superuser:
             return False
-        return obj is None or not obj.conversation_count()
+        return obj is None or not self._conversation_count(request, obj)
 
     def get_deleted_objects(self, objs, request):
         """Bulk delete: refuse the whole action if any bot has conversations,
@@ -1628,7 +1652,7 @@ class BotAdmin(FormulaSafeExportMixin, HistoryAdmin):
         in_use = [
             f"{bot.name}: {Bot.in_use_message(n)}"
             for bot in objs
-            if (n := bot.conversation_count())
+            if (n := self._conversation_count(request, bot))
         ]
         if in_use:
             perms_needed.discard(self.opts.verbose_name)

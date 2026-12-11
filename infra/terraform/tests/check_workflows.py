@@ -3192,6 +3192,11 @@ check(
     "docs/naming.md: cost allocation tags are activated in the Organization's management account, not this member account",
 )
 
+# `apt-get update` sometimes gets a half-synced mirror and still exits 0, and
+# then the install cannot find its packages. The script retries both together.
+for name, text in all_workflows.items():
+    check("apt-get" not in text, f"{name}: must not call apt-get directly; use .github/scripts/apt-install.sh <packages>")
+
 if failures:
     print("\n".join(f"FAIL: {f}" for f in failures))
     sys.exit(1)

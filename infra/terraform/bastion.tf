@@ -19,7 +19,7 @@
 # app cannot widen access.
 #
 # Exists only while database_bastion_enabled is true. Turning it on or off
-# restarts the application once (it adds or removes two environment settings).
+# restarts the application once (it adds or removes three environment settings).
 # The database does not restart.
 # -----------------------------------------------------------------------------
 

@@ -21,6 +21,8 @@ from django import forms
 from django.conf import settings
 from django.contrib import admin
 from django.core.exceptions import PermissionDenied
+from django.db.models.signals import pre_delete
+from django.dispatch import receiver
 from django.template.response import TemplateResponse
 from django.utils import timezone
 
@@ -54,6 +56,17 @@ def exportable_tables(request):
     ]
 
 
+def may_use_sql_page(request):
+    """Superusers, and staff who may export every table of participant data
+    (the Data viewer role): the page's database login reads all of them."""
+    user = request.user
+    return (
+        user.is_active
+        and user.is_staff
+        and (user.is_superuser or len(exportable_tables(request)) == len(EXPORT_FILES))
+    )
+
+
 def release_address(access, ip):
     """Close the bastion to `ip`, unless another active record connects from it.
     Returns whether it was closed."""
@@ -64,12 +77,22 @@ def release_address(access, ip):
     return True
 
 
+@receiver(pre_delete, sender=DatabaseAccess)
+def _clean_up(sender, instance, **kwargs):
+    """However a record goes (the page, the expiry command, its user deleted),
+    its address and its login go first. If either fails, the record stays."""
+    # Without a bastion there is no firewall to ask; the login still goes.
+    instance.address_closed = db_firewall.enabled() and release_address(
+        instance, instance.ip
+    )
+    # DROP USER commits. It runs before any row is deleted.
+    db_logins.drop_login(instance.login_name)
+
+
 def remove(access):
     """Returns whether the address was closed (see release_address)."""
-    closed = release_address(access, access.ip)
-    db_logins.drop_login(access.login_name)
     access.delete()
-    return closed
+    return access.address_closed
 
 
 def _fingerprint(public_key):

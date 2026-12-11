@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from asgiref.sync import sync_to_async
 from django.conf import settings
+from django.contrib.auth.models import User
 from django.test import RequestFactory, TestCase
 
 from chatbot.models import Bot, Conversation, Model, Utterance
@@ -269,3 +270,50 @@ class TestSettings(TestCase):
         # CONN_MAX_AGE=0 required for Django async+MySQL: prevents shared-thread
         # connection state corruption under concurrent async load.
         assert settings.DATABASES["default"].get("CONN_MAX_AGE") == 0
+
+
+# ── Timing log: SQL per request ───────────────────────────────────────────────
+# Two admin pages took 24 s and 29 s in production (December 2026). The perf
+# line gave the duration only, so it took a reproduction to learn that the
+# time was a few SQL queries. With the query count and SQL time on the line,
+# "slow page, 18 queries, nearly all of it SQL" is readable from the log.
+
+
+def _perf_fields(caplog):
+    (line,) = [r.getMessage() for r in caplog.records if r.name == "chatbot.middleware"]
+    return dict(part.split("=") for part in line.split() if "=" in part)
+
+
+@pytest.mark.django_db
+def test_perf_line_reports_the_requests_sql(client, caplog):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    user = User.objects.create_superuser("perf_su", password="x")
+    client.force_login(user)
+
+    with (
+        caplog.at_level("INFO", logger="chatbot.middleware"),
+        CaptureQueriesContext(connection) as queries,
+    ):
+        assert client.get("/api/admin/chatbot/bot/").status_code == 200
+
+    fields = _perf_fields(caplog)
+    assert int(fields["sql"]) == len(queries) > 0
+    assert float(fields["sql_ms"]) > 0
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_perf_line_reports_sql_run_by_an_async_view(caplog):
+    """Async views query from a worker thread, on that thread's connection."""
+    from chatbot.middleware import RequestTimingMiddleware
+
+    async def view(request):
+        await sync_to_async(Bot.objects.count)()
+        return MagicMock(status_code=200)
+
+    with caplog.at_level("INFO", logger="chatbot.middleware"):
+        await RequestTimingMiddleware(view).__acall__(RequestFactory().get("/x/"))
+
+    assert _perf_fields(caplog)["sql"] == "1"

@@ -375,12 +375,14 @@ resource "aws_elastic_beanstalk_environment" "chatbot_api" {
 
   # ----- Database access page ------------------------------------------------
   # Only where a bastion exists (bastion.tf): the group whose inbound rules
-  # the app manages, and the address the page shows as the SSH host. Without
-  # them the page says database access is not set up.
+  # the app manages, the address the page shows as the SSH host, and the
+  # private address the database sees the bastion at (personal logins work
+  # from it alone). Without them the page says database access is not set up.
   dynamic "setting" {
     for_each = var.database_bastion_enabled ? {
       DB_BASTION_SECURITY_GROUP_ID = aws_security_group.bastion[0].id
       DB_BASTION_HOST              = aws_eip.bastion[0].public_ip
+      DB_BASTION_PRIVATE_IP        = aws_instance.bastion[0].private_ip
     } : {}
     content {
       namespace = "aws:elasticbeanstalk:application:environment"

@@ -21,7 +21,9 @@ from unittest.mock import patch
 
 import pytest
 from django.contrib.auth.models import Group, User
+from django.db import connection
 from django.test import Client, RequestFactory
+from django.test.utils import CaptureQueriesContext
 from django.urls import resolve
 from django.utils import timezone
 
@@ -160,6 +162,34 @@ def test_changelist_has_no_per_row_queries(
     su.get(LIST_URL)  # warm session/content-type caches
     with django_assert_max_num_queries(20):
         assert su.get(LIST_URL).status_code == 200
+
+
+@pytest.mark.django_db
+def test_changelist_reads_utterances_only_for_what_it_shows(su, make_conversation):
+    """
+    Utterance is the big table. In production (December 2026) this page took
+    29 s: the message counts were a join + GROUP BY over every conversation
+    and all its utterances, and 13 of the page's queries (row count, filter
+    choices, facet counts, date drill-down) each ran that join again.
+
+    Only two queries may read utterances: the 100 rows on the page (their
+    message counts) and the Session health facet (its counts are about
+    utterances). Neither may join them.
+    """
+    for _ in range(3):
+        conv = make_conversation()
+        say(conv, "user", "hi", minutes=0)
+        say(conv, "assistant", "hello", minutes=1)
+
+    with CaptureQueriesContext(connection) as queries:
+        response = su.get(LIST_URL)
+
+    assert response.status_code == 200
+    # Facet counts are still on the page: "No bot reply (0)".
+    assert "No bot reply (0)" in response.content.decode()
+    reading = [q["sql"] for q in queries if "chatbot_utterance" in q["sql"]]
+    assert len(reading) <= 2, "\n\n".join(reading)
+    assert not [sql for sql in reading if "JOIN `chatbot_utterance`" in sql]
 
 
 @pytest.mark.django_db
@@ -303,3 +333,27 @@ def test_data_viewer_reads_conversation_and_config_editor_cannot(make_conversati
 
     assert _client("Config editor").get(change_url(conv)).status_code == 403
     assert _client("Config editor").get(LIST_URL).status_code == 403
+
+
+# ── Index behind "No bot reply" ───────────────────────────────────────────────
+
+
+@pytest.mark.django_db
+def test_utterances_are_indexed_by_conversation_and_speaker():
+    """
+    "No bot reply" (the Session health filter and its facet count, on every
+    load of the conversation list) asks, per conversation, whether an
+    assistant utterance exists. With only the foreign key's index MySQL must
+    open the utterance rows to read speaker_id, and those rows hold the
+    prompts: on seeded data that one question was 165 ms of the page's 176 ms.
+    With this index it is answered from the index alone.
+    """
+    from django.db import connection
+
+    with connection.cursor() as cursor:
+        constraints = connection.introspection.get_constraints(
+            cursor, "chatbot_utterance"
+        )
+    assert ["conversation_id", "speaker_id"] in [
+        c["columns"] for c in constraints.values() if c["index"]
+    ]
