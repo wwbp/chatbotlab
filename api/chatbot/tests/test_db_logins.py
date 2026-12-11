@@ -11,6 +11,7 @@ import pytest
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 
+from chatbot.services import db_logins
 from chatbot.services.db_logins import create_login, drop_login, set_tables
 
 pytestmark = [
@@ -145,6 +146,42 @@ def test_dropped_login_cannot_connect(login):
 
     assert _cannot_connect(login, password)
     drop_login(login)  # already gone: no error
+
+
+def _cut_off(conn):
+    """True when the server has ended the session (errors 2006 and 2013)."""
+    with pytest.raises(MySQLdb.OperationalError) as error:
+        conn.cursor().execute("SELECT 1")
+    return error.value.args[0] in (2006, 2013)
+
+
+def test_dropping_a_login_ends_its_open_sessions(login):
+    password = create_login(login, [GRANTED])
+    conn = _connect(login, password)
+    try:
+        conn.cursor().execute(f"SELECT COUNT(*) FROM {GRANTED}")
+
+        drop_login(login)
+
+        assert _cut_off(conn)
+    finally:
+        conn.close()
+
+
+def test_login_is_dropped_even_if_its_sessions_cannot_be_ended(
+    login, monkeypatch, caplog
+):
+    # As on a server where the app may use neither way: this one has no rds_kill.
+    monkeypatch.setattr(db_logins, "KILLS", ("CALL mysql.rds_kill(%s)",))
+    password = create_login(login, [GRANTED])
+    conn = _connect(login, password)
+    try:
+        drop_login(login)
+
+        assert _user_count() == 0
+        assert f"session of {login} is still open" in caplog.text
+    finally:
+        conn.close()
 
 
 def test_creating_again_rotates_the_password(login):
