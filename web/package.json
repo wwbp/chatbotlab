@@ -34,5 +34,10 @@
     "prettier": "^3.9.10",
     "vite": "^6.3.5",
     "vitest": "^5.0.5"
+  },
+  "overrides": {
+    "flat-cache": {
+      "rimraf": "4.1.4"
+    }
   }
 }
