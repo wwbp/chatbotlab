@@ -1309,10 +1309,20 @@ class BotAdmin(FormulaSafeExportMixin, HistoryAdmin):
         ),
     )
 
+    @staticmethod
+    def _conversation_count(request, bot):
+        """Bot.conversation_count(), asked once per request: a page needs it
+        for its note and again for its Delete button, and the query reads the
+        two largest tables."""
+        counts = request.__dict__.setdefault("_bot_conversation_counts", {})
+        if bot.pk not in counts:
+            counts[bot.pk] = bot.conversation_count()
+        return counts[bot.pk]
+
     def get_fieldsets(self, request, obj=None):
         """On a bot with conversations, say why it can't be deleted or renamed."""
         fieldsets = super().get_fieldsets(request, obj)
-        n = obj.conversation_count() if obj else 0
+        n = self._conversation_count(request, obj) if obj else 0
         if not n:
             return fieldsets
         (title, options), *rest = fieldsets
@@ -1617,7 +1627,7 @@ class BotAdmin(FormulaSafeExportMixin, HistoryAdmin):
         # conversations (they name their bot, so they would be orphaned).
         if not request.user.is_superuser:
             return False
-        return obj is None or not obj.conversation_count()
+        return obj is None or not self._conversation_count(request, obj)
 
     def get_deleted_objects(self, objs, request):
         """Bulk delete: refuse the whole action if any bot has conversations,
@@ -1628,7 +1638,7 @@ class BotAdmin(FormulaSafeExportMixin, HistoryAdmin):
         in_use = [
             f"{bot.name}: {Bot.in_use_message(n)}"
             for bot in objs
-            if (n := bot.conversation_count())
+            if (n := self._conversation_count(request, bot))
         ]
         if in_use:
             perms_needed.discard(self.opts.verbose_name)
