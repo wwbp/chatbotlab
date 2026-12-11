@@ -17,7 +17,7 @@ from django.db import connection
 
 from chatbot.admin_studies import EXPORT_FILES
 from chatbot.models import Bot, Persona
-from chatbot.services.db_logins import drop_login
+from chatbot.services.db_logins import drop_login, logins
 
 from .test_db_logins import _cannot_connect, _connect, _refused
 
@@ -57,6 +57,11 @@ def _assert_reads_study_data_only(conn):
     # Nothing else: the bare account (USAGE) and one grant per table.
     cursor.execute("SHOW GRANTS")
     assert len(cursor.fetchall()) == 1 + len(STUDY_DATA)
+
+
+def test_the_sweep_of_personal_logins_does_not_see_it(login):
+    """expire_database_access drops every login in logins() with no record."""
+    assert login[0] not in logins()
 
 
 def test_login_reads_the_study_data_tables_and_nothing_else(login):
