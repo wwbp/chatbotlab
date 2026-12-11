@@ -19,7 +19,7 @@ from chatbot.admin_studies import EXPORT_FILES
 from chatbot.models import Bot, Persona
 from chatbot.services.db_logins import drop_login, logins
 
-from .test_db_logins import _cannot_connect, _connect, _refused
+from .test_db_logins import ELSEWHERE, _cannot_connect, _connect, _refused
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -70,6 +70,27 @@ def test_login_reads_the_study_data_tables_and_nothing_else(login):
         _assert_reads_study_data_only(conn)
     finally:
         conn.close()
+
+
+def test_it_works_from_the_app_also_where_a_bastion_is_set(monkeypatch):
+    """Personal logins work only from the bastion's address. This login is the
+    app's own: the app servers use it, from addresses that change, so it must
+    never be made for, or moved to, the bastion's address."""
+    monkeypatch.setenv("DB_BASTION_PRIVATE_IP", ELSEWHERE)
+    name = settings.SQL_PAGE_LOGIN["USER"]
+    try:
+        call_command("ensure_sql_page_login")
+        call_command("ensure_sql_page_login")  # every start, on every server
+        conn = _connect(name, settings.SQL_PAGE_LOGIN["PASSWORD"])
+        try:
+            _assert_reads_study_data_only(conn)
+        finally:
+            conn.close()
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT Host FROM mysql.user WHERE User = %s", [name])
+            assert cursor.fetchall() == (("%",),)
+    finally:
+        drop_login(name)
 
 
 def test_running_again_changes_nothing(login):
