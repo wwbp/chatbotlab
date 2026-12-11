@@ -2,14 +2,14 @@ from django.core.management.base import BaseCommand
 
 from chatbot.admin_database_access import remove
 from chatbot.models import DatabaseAccess
-from chatbot.services import db_firewall
+from chatbot.services import db_firewall, db_logins
 
 
 class Command(BaseCommand):
     help = (
         "Remove Database access that is no longer active (expired, user "
         "deactivated, right taken away), and close every address on the "
-        "bastion that no active record uses. Safe to run again at any time."
+        "bastion, and drop every personal login, that no active record uses. Safe to run again at any time."
     )
 
     def handle(self, *args, **options):
@@ -33,3 +33,10 @@ class Command(BaseCommand):
         for ip in sorted(db_firewall.allowed() - in_use):
             db_firewall.disallow(ip)
             self.stdout.write(f"Closed {ip}: no active record uses it")
+
+        # The same for logins. This server holds one deployment's database, so
+        # every dbx_u login on it is ours.
+        in_use = {access.login_name for access in active}
+        for login in sorted(db_logins.logins() - in_use):
+            db_logins.drop_login(login)
+            self.stdout.write(f"Dropped login {login}: no active record uses it")
