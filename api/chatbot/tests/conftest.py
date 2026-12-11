@@ -201,9 +201,12 @@ def real_logins():
     """Drops the real MySQL logins db_logins made in the test. CREATE USER
     commits, so the test needs transaction=True."""
     yield
-    for name in mysql_logins():
-        with connection.cursor() as cursor:
-            cursor.execute("DROP USER IF EXISTS %s@%s", [name, "%"])
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT User, Host FROM mysql.user WHERE User LIKE %s", ["dbx\\_%"]
+        )
+        for name, host in cursor.fetchall():
+            cursor.execute("DROP USER %s@%s", [name, host])
 
 
 def connect_as(username, password):

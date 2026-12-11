@@ -213,7 +213,7 @@ run "production_scales_from_one_to_three" {
 }
 
 # The Database access page (api/chatbot/admin_database_access.py) is on only
-# where a bastion exists: its two settings are marked "optional:" in
+# where a bastion exists: its three settings are marked "optional:" in
 # api/env_vars.txt and set only then. An empty or missing group id means off.
 run "no_bastion_settings_without_a_bastion" {
   command = plan
@@ -221,7 +221,7 @@ run "no_bastion_settings_without_a_bastion" {
   assert {
     condition = length(setintersection(
       nonsensitive([for s in aws_elastic_beanstalk_environment.chatbot_api.setting : s.name]),
-      ["DB_BASTION_SECURITY_GROUP_ID", "DB_BASTION_HOST"],
+      ["DB_BASTION_SECURITY_GROUP_ID", "DB_BASTION_HOST", "DB_BASTION_PRIVATE_IP"],
     )) == 0
     error_message = "Without a bastion the app must not be told of one."
   }
@@ -244,12 +244,17 @@ run "bastion_settings_reach_the_app" {
     override_during = plan
     values          = { public_ip = "203.0.113.50" }
   }
+  override_resource {
+    target          = aws_instance.bastion
+    override_during = plan
+    values          = { private_ip = "10.0.1.5" }
+  }
 
   assert {
     condition = alltrue([
-      for name, value in { DB_BASTION_SECURITY_GROUP_ID = "sg-0bastion", DB_BASTION_HOST = "203.0.113.50" } :
+      for name, value in { DB_BASTION_SECURITY_GROUP_ID = "sg-0bastion", DB_BASTION_HOST = "203.0.113.50", DB_BASTION_PRIVATE_IP = "10.0.1.5" } :
       lookup(nonsensitive({ for s in aws_elastic_beanstalk_environment.chatbot_api.setting : s.name => s.value if s.namespace == "aws:elasticbeanstalk:application:environment" }), name, "") == value
     ])
-    error_message = "With a bastion, the app gets its security group id and its address."
+    error_message = "With a bastion, the app gets its security group id, its public address and its private address."
   }
 }

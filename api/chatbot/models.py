@@ -365,9 +365,17 @@ def conversations_naming(names):
         # MySQL compares two columns, and refuses (error 1267) when the tables
         # differ in collation, as production's do.
         names = list(names.values_list("name", flat=True))
+    # EXISTS, not a join on utterances: the join needs DISTINCT, and DISTINCT
+    # compares every column of every joined row (bot_config is several KB).
+    # On production that made one count take about 12 seconds.
     return Conversation.objects.filter(
-        models.Q(bot_name__in=names) | models.Q(utterances__bot_name__in=names)
-    ).distinct()
+        models.Q(bot_name__in=names)
+        | models.Exists(
+            Utterance.objects.filter(
+                conversation=models.OuterRef("pk"), bot_name__in=names
+            )
+        )
+    )
 
 
 class BotQuerySet(models.QuerySet):

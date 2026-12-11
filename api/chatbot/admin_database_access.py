@@ -56,6 +56,17 @@ def exportable_tables(request):
     ]
 
 
+def may_use_sql_page(request):
+    """Superusers, and staff who may export every table of participant data
+    (the Data viewer role): the page's database login reads all of them."""
+    user = request.user
+    return (
+        user.is_active
+        and user.is_staff
+        and (user.is_superuser or len(exportable_tables(request)) == len(EXPORT_FILES))
+    )
+
+
 def release_address(access, ip):
     """Close the bastion to `ip`, unless another active record connects from it.
     Returns whether it was closed."""

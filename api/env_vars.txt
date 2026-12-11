@@ -23,6 +23,7 @@ DATABASE_PORT
 DATABASE_SECRET_ID
 DATABASE_USER                  unset: as DATABASE_PASSWORD; the secret holds the username
 DB_BASTION_HOST                optional: set by Terraform only where a bastion exists (database_bastion_enabled); the SSH host the Database access page shows
+DB_BASTION_PRIVATE_IP          optional: as DB_BASTION_HOST; the only address a personal database login works from; missing means from any address
 DB_BASTION_SECURITY_GROUP_ID   optional: as DB_BASTION_HOST; the group whose inbound rules the page manages; missing means database access is off
 DEBUG
 DEFAULT_FROM_EMAIL

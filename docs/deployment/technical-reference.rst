@@ -323,7 +323,7 @@ Database access with a SQL tool
 
 The database is private. A researcher who wants their own SQL tool (a VS Code extension, DBeaver, a data tool) connects through the bastion (``infra/terraform/bastion.tf``): a small public server that carries SSH tunnels to the database and does nothing else. Everything between the laptop and the bastion is encrypted by SSH.
 
-Set ``database_bastion_enabled = true`` in the environment's ``.tfvars`` file and run ``deploy-infrastructure.yml`` (plan, then apply). That restarts the application once, because it adds two environment settings. The database does not restart. The ``database_bastion_host`` output is the SSH host for a tool's "SSH tunnel" settings; the SSH user is ``tunnel``.
+Set ``database_bastion_enabled = true`` in the environment's ``.tfvars`` file and run ``deploy-infrastructure.yml`` (plan, then apply). That restarts the application once, because it adds three environment settings. The database does not restart. The ``database_bastion_host`` output is the SSH host for a tool's "SSH tunnel" settings; the SSH user is ``tunnel``.
 
 Who may use it is decided in the app's "Database access" admin page, not in Terraform:
 
@@ -331,9 +331,9 @@ Who may use it is decided in the app's "Database access" admin page, not in Terr
 - **Keys.** At every sign-in the bastion asks the app for the current public keys (``/api/db-access/keys/``; public keys only, so the request carries no secret). If the app is down, nobody signs in.
 - **Limits.** ``sshd`` on the bastion, not the key list, limits a key to forwarding to the database port: no shell, no other destination. The bastion has no AWS permissions.
 
-Each person also needs their own read-only database login, which the same page creates. A heavy query competes with live chats on the same database.
+Each person also needs their own read-only database login, which the same page creates. The login works only from the bastion's private address (``DB_BASTION_PRIVATE_IP``, set by Terraform), so its password is useless anywhere else in the private network. If the bastion is rebuilt and gets a new private address, the same apply tells the app, and the app moves every login to it as it restarts, before it serves a request; passwords stay. The expiry run (below) does the same move, in case the one at start failed. A heavy query competes with live chats on the same database.
 
-**Losing access.** Access ends 30 days after the person last saved the page, when their account is deactivated, or when the permission is taken away. The bastion refuses their key at the next sign-in. Their address on the security group and their database login are removed within about 15 minutes: every app server runs ``manage.py expire_database_access`` on a 15-minute loop started by ``api/entrypoint.sh``, and each run prints what it removed to the application log. Deleting a user's account removes both at once. Each run also drops any ``dbx_u`` login that no active record uses, so a login left behind by a failure does not stay.
+**Losing access.** Access ends 30 days after the person last saved the page, when their account is deactivated, or when the permission is taken away. The bastion refuses their key at the next sign-in. Their address on the security group and their database login are removed within about 15 minutes: every app server runs ``manage.py expire_database_access`` on a 15-minute loop started by ``api/entrypoint.sh``, and each run prints what it removed to the application log. Deleting a user's account removes both at once. Dropping a login also ends its open sessions (``KILL``, or ``mysql.rds_kill`` on RDS); if neither is allowed, the application log says which session is still open. A new password does the same. Each run also drops any ``dbx_u`` login that no active record uses, so a login left behind by a failure does not stay.
 
 Where there is no bastion the loop does not start. The server says so once in its log when it starts.
 

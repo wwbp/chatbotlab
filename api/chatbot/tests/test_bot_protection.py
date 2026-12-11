@@ -22,8 +22,10 @@ from unittest.mock import patch
 import pytest
 from django.contrib.auth.models import Group, Permission, User
 from django.core.exceptions import ValidationError
+from django.db import connection
 from django.db.models import ProtectedError
 from django.test import Client
+from django.test.utils import CaptureQueriesContext
 
 from chatbot.models import Avatar, Bot, Utterance
 from chatbot.tests.test_iam_roles import _bot_change_post
@@ -285,6 +287,41 @@ def test_bot_page_says_why_a_bot_with_conversations_is_locked(
         "This bot has 2 conversations, so it can&#x27;t be deleted or renamed."
         in page.content.decode()
     )
+
+
+@pytest.mark.django_db
+def test_bot_page_counts_its_conversations_once_and_cheaply(
+    make_bot, make_conversation
+):
+    """
+    In production (December 2026) a bot's page took 24 s. It counted the bot's
+    conversations twice (for the note, and to decide on the Delete button),
+    and each count was SELECT DISTINCT over every column of every conversation
+    joined to every utterance: bot_config, several KB a row, compared and
+    de-duplicated once per utterance.
+
+    One count per page, however many conversations the bot has, and it must
+    not join or de-duplicate.
+    """
+    bot = make_bot()
+    for _ in range(2):
+        conversation = make_conversation(bot=bot)
+        for speaker in ("user", "assistant"):
+            Utterance.objects.create(
+                conversation=conversation,
+                speaker_id=speaker,
+                bot_name=bot.name,
+                text="hi",
+            )
+
+    with CaptureQueriesContext(connection) as queries:
+        page = _client(superuser=True).get(f"{ADMIN_BOTS}{bot.pk}/change/")
+
+    assert "This bot has 2 conversations" in page.content.decode()
+    counts = [q["sql"] for q in queries if "`chatbot_conversation`" in q["sql"]]
+    assert len(counts) == 1, "\n\n".join(counts)
+    assert "DISTINCT" not in counts[0]
+    assert "JOIN" not in counts[0]
 
 
 @pytest.mark.django_db

@@ -44,14 +44,27 @@ SQL queries
 -----------
 
 For questions the lists and filters cannot answer, write SQL in the browser at
-``https://<your-domain>/api/admin/explorer/``. For now it is open to
-superusers only, because it can read every table in the database, not only
-participant data; the **Data viewer** role gets it once the page has its own
-database login limited to the study-data tables. You can run a query, save it
-for later and download the result as CSV (with the formula escaping described
-in :doc:`exporting`) or JSON. The page is read-only: it runs on a database
-connection that refuses every change, so a query cannot add, edit or delete
-anything. It keeps a log of who ran what. :doc:`schema` lists the tables.
+``https://<your-domain>/api/admin/explorer/``. It is open to the **Data
+viewer** role and to superusers.
+
+You can run a query, save it for later and download the result as CSV (with
+the formula escaping described in :doc:`exporting`) or JSON.
+
+The page reads six tables: conversations, utterances, keystrokes, survey
+responses, bots and personas (``chatbot_conversation``, ``chatbot_utterance``,
+``chatbot_keystroke``, ``chatbot_surveyresponse``, ``chatbot_bot``,
+``chatbot_persona``). The database refuses any other table. :doc:`schema`
+describes the tables.
+
+The page is read-only: a query cannot add, edit or delete anything.
+
+Saved queries and the log are shared. Everyone who can open the page sees
+every saved query and the SQL text of every query that was run, with who ran
+it. They do not see the results.
+
+Superusers have a second connection, ``explorer_all_tables``, in the
+connection list of the page. It reads every table. For anyone else it is
+refused, also when they open a query a superuser saved on it.
 
 To use your own SQL tool instead (a VS Code extension, DBeaver, R or Python),
 open **Database access** in the admin. It is listed for people an
