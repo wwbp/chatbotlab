@@ -23,6 +23,8 @@ def _host() -> str:
     return os.getenv("DB_BASTION_PRIVATE_IP") or "%"
 
 
+ANY = "%"  # a login that works from any address
+
 # How to end another login's session, tried in turn. Plain MySQL: KILL, which
 # needs CONNECTION_ADMIN. RDS: its master user lacks that and calls rds_kill.
 KILLS = ("KILL %s", "CALL mysql.rds_kill(%s)")
@@ -44,13 +46,13 @@ def _check_tables(tables: list[str]) -> None:
         raise ValueError(f"not tables of this database: {sorted(unknown)}")
 
 
-def _grant(cursor, username, tables):
+def _grant(cursor, username, tables, host=None):
     quote = connection.ops.quote_name
     database = quote(connection.settings_dict["NAME"])
     for table in tables:
         cursor.execute(
             f"GRANT SELECT ON {database}.{quote(table)} TO {quote(username)}@%s",
-            [_host()],
+            [host or _host()],
         )
 
 
@@ -104,27 +106,31 @@ def ensure_login(username: str, password: str, tables: list[str]) -> None:
     _check_username(username)
     _check_tables(tables)
     user = connection.ops.quote_name(username)
+    # For any address, never the bastion's: this is for a login the app itself
+    # uses, and the app servers' addresses change.
     with connection.cursor() as cursor:
-        cursor.execute(f"CREATE USER IF NOT EXISTS {user}@%s", [HOST])
-        cursor.execute(f"ALTER USER {user}@%s IDENTIFIED BY %s", [HOST, password])
+        cursor.execute(f"CREATE USER IF NOT EXISTS {user}@%s", [ANY])
+        cursor.execute(f"ALTER USER {user}@%s IDENTIFIED BY %s", [ANY, password])
     # ponytail: between its REVOKE and GRANTs (milliseconds, at app start) a
     # query as this login is refused; revoke only the surplus if that matters.
-    set_tables(username, tables)
+    set_tables(username, tables, host=ANY)
 
 
-def set_tables(username: str, tables: list[str]) -> None:
+def set_tables(username: str, tables: list[str], host: str | None = None) -> None:
     """Make an existing login able to SELECT from exactly `tables`. Its password
-    stays; open sessions lose the tables taken away."""
+    stays; open sessions lose the tables taken away. A personal login is first
+    moved to the bastion's address; a login at a given `host` stays there."""
     _check_username(username)
     _check_tables(tables)
-    move_login(username)
+    if host is None:
+        move_login(username)
     with connection.cursor() as cursor:
         cursor.execute(
             "REVOKE ALL PRIVILEGES, GRANT OPTION FROM "
             f"{connection.ops.quote_name(username)}@%s",
-            [_host()],
+            [host or _host()],
         )
-        _grant(cursor, username, tables)
+        _grant(cursor, username, tables, host)
 
 
 def _end_sessions(cursor, username):
