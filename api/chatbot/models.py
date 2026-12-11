@@ -159,6 +159,16 @@ class Utterance(models.Model):
         help_text="Full moderation category→score map for the blocked message; null if the message was not blocked",
     )
 
+    class Meta:
+        indexes = [
+            # "Does this conversation have a bot reply?" from the index alone,
+            # without opening the rows (they hold the prompts). The admin's
+            # Session health filter asks it for every conversation.
+            models.Index(
+                fields=["conversation", "speaker_id"], name="utterance_conv_speaker"
+            ),
+        ]
+
     def __str__(self):
         return f"{self.speaker_id}: {self.text[:50]}"
 

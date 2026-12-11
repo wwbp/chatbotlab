@@ -333,3 +333,27 @@ def test_data_viewer_reads_conversation_and_config_editor_cannot(make_conversati
 
     assert _client("Config editor").get(change_url(conv)).status_code == 403
     assert _client("Config editor").get(LIST_URL).status_code == 403
+
+
+# ── Index behind "No bot reply" ───────────────────────────────────────────────
+
+
+@pytest.mark.django_db
+def test_utterances_are_indexed_by_conversation_and_speaker():
+    """
+    "No bot reply" (the Session health filter and its facet count, on every
+    load of the conversation list) asks, per conversation, whether an
+    assistant utterance exists. With only the foreign key's index MySQL must
+    open the utterance rows to read speaker_id, and those rows hold the
+    prompts: on seeded data that one question was 165 ms of the page's 176 ms.
+    With this index it is answered from the index alone.
+    """
+    from django.db import connection
+
+    with connection.cursor() as cursor:
+        constraints = connection.introspection.get_constraints(
+            cursor, "chatbot_utterance"
+        )
+    assert ["conversation_id", "speaker_id"] in [
+        c["columns"] for c in constraints.values() if c["index"]
+    ]
