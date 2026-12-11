@@ -31,10 +31,30 @@ def _user_count(username=USER):
 
 @pytest.fixture
 def login():
-    """The test login's name; dropped afterwards."""
+    """The test login's name; dropped afterwards, whatever address it is for."""
     yield USER
     with connection.cursor() as cursor:
-        cursor.execute("DROP USER IF EXISTS %s@%s", [USER, "%"])
+        cursor.execute("SELECT Host FROM mysql.user WHERE User = %s", [USER])
+        for (host,) in cursor.fetchall():
+            cursor.execute("DROP USER %s@%s", [USER, host])
+
+
+ELSEWHERE = "10.255.255.1"
+
+
+@pytest.fixture
+def bastion_at(monkeypatch):
+    """Sets the bastion's private address: "here" is this test's own address,
+    as the server sees it."""
+
+    def _set(address):
+        if address == "here":
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT SUBSTRING_INDEX(USER(), '@', -1)")
+                address = cursor.fetchone()[0]
+        monkeypatch.setenv("DB_BASTION_PRIVATE_IP", address)
+
+    return _set
 
 
 @pytest.mark.parametrize(
@@ -250,3 +270,64 @@ def test_set_tables_validates_like_create_login_and_then_changes_nothing(login):
         conn.cursor().execute(f"SELECT COUNT(*) FROM {GRANTED}")
     finally:
         conn.close()
+
+
+# ── Only from the bastion ────────────────────────────────────────────────────
+
+
+def test_login_works_from_the_bastions_address_and_nowhere_else(login, bastion_at):
+    bastion_at(ELSEWHERE)
+    assert _cannot_connect(login, create_login(login, [GRANTED]))
+
+    bastion_at("here")
+    _connect(login, create_login(login, [GRANTED])).close()
+    assert _user_count() == 1
+
+
+def test_without_the_bastions_address_a_login_works_from_anywhere(login, monkeypatch):
+    monkeypatch.delenv("DB_BASTION_PRIVATE_IP", raising=False)
+
+    _connect(login, create_login(login, [GRANTED])).close()
+
+
+def test_moving_a_login_keeps_its_password_and_tables(login, bastion_at):
+    password = create_login(login, [GRANTED])  # for any address, as before
+
+    bastion_at(ELSEWHERE)
+    assert db_logins.move_login(login)
+    assert _cannot_connect(login, password)
+
+    bastion_at("here")  # the bastion was rebuilt with a new address
+    assert db_logins.move_login(login)
+    conn = _connect(login, password)
+    try:
+        conn.cursor().execute(f"SELECT COUNT(*) FROM {GRANTED}")
+        assert _refused(conn, "SELECT COUNT(*) FROM auth_user")
+    finally:
+        conn.close()
+    assert _user_count() == 1
+    assert not db_logins.move_login(login)  # already there
+
+
+def test_set_tables_moves_the_login_first(login, bastion_at):
+    password = create_login(login, [GRANTED])
+    bastion_at("here")
+
+    set_tables(login, ["chatbot_utterance"])
+
+    conn = _connect(login, password)
+    try:
+        conn.cursor().execute("SELECT COUNT(*) FROM chatbot_utterance")
+        assert _refused(conn, f"SELECT COUNT(*) FROM {GRANTED}")
+    finally:
+        conn.close()
+    assert _user_count() == 1
+
+
+def test_drop_login_drops_a_login_made_for_another_address(login, bastion_at):
+    create_login(login, [GRANTED])
+    bastion_at(ELSEWHERE)
+
+    drop_login(login)
+
+    assert _user_count() == 0

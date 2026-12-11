@@ -27,6 +27,15 @@ if [ -n "$DJANGO_SUPERUSER_PASSWORD" ]; then
     --email "${DJANGO_SUPERUSER_EMAIL:-admin@example.com}" || true
 fi
 
+# Database access: personal logins work only from the bastion's private
+# address. Before the web server starts, move the logins made for another
+# address, so none stays usable from elsewhere. Database only, no AWS. A
+# failure is reported and the 15-minute run below does the same move.
+if [ -n "$DB_BASTION_PRIVATE_IP" ]; then
+  python manage.py expire_database_access --move-logins ||
+    echo "expire_database_access --move-logins failed (exit $?); the next expiry run tries again" >&2
+fi
+
 # Database access: every 15 minutes, take away the firewall rules and database
 # logins of access that expired or was withdrawn. In the background, so it can
 # neither delay the web server nor stop it; the first run is one interval after
