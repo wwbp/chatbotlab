@@ -84,3 +84,19 @@ def test_expiry_runs_on_a_timer_beside_the_web_server(tmp_path):
     assert {line for line in lines if line.startswith("sleep")} == {"sleep 900"}
     assert "expiry output" in stdout
     assert "expire_database_access failed" in stderr
+
+
+def test_logins_move_to_the_bastion_before_the_web_server_starts(tmp_path):
+    # The move fails: the web server must start all the same.
+    lines, _, stderr = _run(
+        tmp_path,
+        'case "$*" in *--move-logins*) exit 1;; esac',
+        DB_BASTION_SECURITY_GROUP_ID="sg-0bastion",
+        DB_BASTION_PRIVATE_IP="10.0.1.5",
+    )
+
+    move = "python manage.py expire_database_access --move-logins"
+    assert lines[:2] == ["python manage.py migrate --noinput", move]
+    assert lines.count(move) == 1
+    assert "web" in lines
+    assert "--move-logins failed" in stderr

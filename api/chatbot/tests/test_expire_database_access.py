@@ -45,9 +45,9 @@ def grant(make_access, firewall):
     return _grant
 
 
-def _run():
+def _run(*args):
     out = StringIO()
-    call_command("expire_database_access", stdout=out)
+    call_command("expire_database_access", *args, stdout=out)
     return out.getvalue()
 
 
@@ -155,6 +155,26 @@ def test_active_login_made_for_any_address_is_moved_to_the_bastions(
         assert cursor.fetchall() == ((kept.login_name, "10.0.1.5"),)
     assert kept.login_name in output
     assert _run() == ""
+
+
+def test_move_logins_moves_every_login_and_does_nothing_else(
+    grant, firewall, monkeypatch
+):
+    # As at start-up: the database only, so AWS cannot hold the server up.
+    kept = grant("grace", OFFICE)
+    expired = grant("ada", HOME, expires_in=YESTERDAY)
+    monkeypatch.setenv("DB_BASTION_PRIVATE_IP", "10.0.1.5")
+    firewall.error = AssertionError("AWS was called")
+
+    output = _run("--move-logins")
+
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT Host FROM mysql.user WHERE User LIKE 'dbx%'")
+        assert set(cursor.fetchall()) == {("10.0.1.5",)}
+    assert kept.login_name in output
+    assert expired.login_name in output
+    assert _usernames() == {"ada", "grace"}
+    assert _run("--move-logins") == ""
 
 
 def test_running_again_changes_and_prints_nothing(grant, firewall):
