@@ -28,13 +28,19 @@ fi
 # start, and a run that fails is reported and tried again at the next. Every
 # app server runs it: the command is safe to repeat. Output goes to the
 # container's log. (Lowercase: not an environment variable.)
+# Only where a bastion exists (the same test as db_firewall.enabled); elsewhere
+# there is nothing to expire, so say so once and start no loop.
 expire_every_seconds=900
-(
-  while sleep "$expire_every_seconds"; do
-    python manage.py expire_database_access ||
-      echo "expire_database_access failed (exit $?); trying again in ${expire_every_seconds}s" >&2
-  done
-) &
+if [ -z "$DB_BASTION_SECURITY_GROUP_ID" ]; then
+  echo "Database access is not set up on this deployment: no expiry runs."
+else
+  (
+    while sleep "$expire_every_seconds"; do
+      python manage.py expire_database_access ||
+        echo "expire_database_access failed (exit $?); trying again in ${expire_every_seconds}s" >&2
+    done
+  ) &
+fi
 
 echo "Starting Gunicorn..."
 # Finally, run the command passed in the Dockerfile CMD or via `docker run`
