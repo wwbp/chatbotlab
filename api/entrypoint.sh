@@ -6,6 +6,11 @@ set -e
 echo "Applying database migrations..."
 python manage.py migrate --noinput
 
+# The SQL page's database login, which reads the study-data tables only. If
+# this fails the app still starts, and the page refuses queries.
+python manage.py ensure_sql_page_login ||
+  echo "ensure_sql_page_login failed (exit $?)" >&2
+
 # Collect static files
 echo "Collecting static files..."
 python manage.py collectstatic --noinput

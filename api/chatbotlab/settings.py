@@ -1,3 +1,4 @@
+import hmac
 import json
 import os
 from pathlib import Path
@@ -256,12 +257,22 @@ DATABASES = {
 }
 
 # The SQL page (django-sql-explorer, /api/admin/explorer/) runs what staff type
-# on this second connection to the same database. It is read-only: the session
-# starts read-only, chatbotlab/db/base.py sets it again before every statement,
-# and one query cannot carry two statements (mysqlclient allows that unless
-# told not to). The page keeps its own tables (saved queries, its log) through
-# "default". Tests use the one test database (chatbot/tests/test_sql_explorer.py).
-DATABASES["explorer"] = {
+# on two more connections to the same database (docs/data/viewing.rst):
+#
+#   explorer             the default. Its database login can SELECT from the
+#                        study-data tables only (SQL_PAGE_TABLES).
+#   explorer_all_tables  the app's own login, so every table: sessions,
+#                        password hashes, survey ingest tokens. For superusers
+#                        only. The browser names the connection, so
+#                        chatbotlab/db/base.py refuses anyone else there, not
+#                        the page.
+#
+# Both are read-only: the session starts read-only, base.py sets it again
+# before every statement, and one query cannot carry two statements
+# (mysqlclient allows that unless told not to). The page keeps its own tables
+# (saved queries, its log) through "default". Tests use the one test database
+# (chatbot/tests/test_sql_explorer.py).
+DATABASES["explorer_all_tables"] = {
     **DATABASES["default"],
     # What a query leaves in its session (variables, locks) ends with the request.
     "CONN_MAX_AGE": 0,
@@ -271,15 +282,47 @@ DATABASES["explorer"] = {
     },
     "TEST": {"MIRROR": "default"},
 }
-# The explorer's migration 0024 creates its connection row from these two.
-EXPLORER_CONNECTIONS = {"Study data": "explorer"}
-EXPLORER_DEFAULT_CONNECTION = "explorer"
-# Superusers only. The alias uses the app's own database login, so the page can
-# read every table: sessions, password hashes, survey ingest tokens. Data
-# viewers get it once it has a login limited to the study-data tables.
-EXPLORER_PERMISSION_VIEW = EXPLORER_PERMISSION_CHANGE = lambda request: (
-    request.user.is_active and request.user.is_superuser
+# A database login for the SQL page that can SELECT from the study-data tables
+# only. `manage.py ensure_sql_page_login` makes it at start (entrypoint.sh).
+# Its password is worked out from SECRET_KEY: nothing new to store, every app
+# server gets the same one, and it changes when SECRET_KEY does. The name is
+# not the Database access page's per-person pattern (dbx_u<user id>).
+# The tables: the participant data, and the bots and personas it refers to. No
+# column of these holds a key, token or password.
+SQL_PAGE_TABLES = (
+    "chatbot_conversation",
+    "chatbot_utterance",
+    "chatbot_keystroke",
+    "chatbot_surveyresponse",
+    "chatbot_bot",
+    "chatbot_persona",
 )
+SQL_PAGE_LOGIN = {
+    "USER": "dbx_sqlpage",
+    "PASSWORD": hmac.new(
+        SECRET_KEY.encode(), b"explorer-db-login", "sha256"
+    ).hexdigest(),
+}
+DATABASES["explorer"] = {**DATABASES["explorer_all_tables"], **SQL_PAGE_LOGIN}
+# The explorer's migration 0024 creates its connection rows from these two, and
+# ensure_sql_page_login the row a database migrated before this lacks.
+EXPLORER_CONNECTIONS = {"Study data": "explorer", "All tables": "explorer_all_tables"}
+EXPLORER_DEFAULT_CONNECTION = "explorer"
+# The page's table list is cached per connection and shown to everyone let in,
+# so it never holds more than the study-data tables, on either connection.
+# (These are prefixes: a table named chatbot_bot_... is listed too.)
+EXPLORER_SCHEMA_INCLUDE_TABLE_PREFIXES = SQL_PAGE_TABLES
+
+
+# Superusers and the Data viewer role: the rule of the exports.
+def _may_use_sql_page(request):
+    # Imported here: the apps are not loaded yet when settings are read.
+    from chatbot.admin_database_access import may_use_sql_page
+
+    return may_use_sql_page(request)
+
+
+EXPLORER_PERMISSION_VIEW = EXPLORER_PERMISSION_CHANGE = _may_use_sql_page
 # CSV with the admin exports' formula escaping, and JSON. Not the package's
 # Excel exporter, which it adds by itself when xlsxwriter is installed.
 EXPLORER_DATA_EXPORTERS = [

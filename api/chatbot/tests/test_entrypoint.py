@@ -63,22 +63,27 @@ def test_without_a_bastion_it_says_so_once_and_runs_no_expiry(tmp_path):
 
 def test_expiry_runs_on_a_timer_beside_the_web_server(tmp_path):
     # Every expiry run fails: the loop must carry on, and the web server too.
+    # So does making the SQL page's database login: the app still starts.
     lines, stdout, stderr = _run(
         tmp_path,
-        'case "$*" in *expire_database_access*) echo "expiry output"; exit 1;; esac',
+        'case "$*" in *expire_database_access*) echo "expiry output"; exit 1;; esac\n'
+        'case "$*" in *ensure_sql_page_login*) exit 1;; esac',
         DB_BASTION_SECURITY_GROUP_ID="sg-0bastion",
     )
 
     expiry = "python manage.py expire_database_access"
     # Start-up first, the web server next, and only then, after one interval of
     # 15 minutes, the first expiry run.
-    assert lines[:3] == [
+    assert lines[:4] == [
         "python manage.py migrate --noinput",
+        "python manage.py ensure_sql_page_login",
         "python manage.py collectstatic --noinput",
         "python manage.py load_bots",
     ]
-    assert sorted(lines[3:5]) == ["sleep 900", "web"]
-    assert lines[5] == expiry
+    assert "ensure_sql_page_login failed" in stderr
+    lines = lines[4:]
+    assert sorted(lines[:2]) == ["sleep 900", "web"]
+    assert lines[2] == expiry
     # A failed run is reported and the next one still happens.
     assert lines.count(expiry) >= 2
     assert {line for line in lines if line.startswith("sleep")} == {"sleep 900"}
