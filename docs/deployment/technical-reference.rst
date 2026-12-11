@@ -333,7 +333,9 @@ Who may use it is decided in the app's "Database access" admin page, not in Terr
 
 Each person also needs their own read-only database login, which the same page creates. A heavy query competes with live chats on the same database.
 
-**Losing access.** Access ends 30 days after the person last saved the page, when their account is deactivated, or when the permission is taken away. The bastion refuses their key at the next sign-in. Their address on the security group and their database login are removed within about 15 minutes: every app server runs ``manage.py expire_database_access`` on a 15-minute loop started by ``api/entrypoint.sh``, and each run prints what it removed to the application log.
+**Losing access.** Access ends 30 days after the person last saved the page, when their account is deactivated, or when the permission is taken away. The bastion refuses their key at the next sign-in. Their address on the security group and their database login are removed within about 15 minutes: every app server runs ``manage.py expire_database_access`` on a 15-minute loop started by ``api/entrypoint.sh``, and each run prints what it removed to the application log. Deleting a user's account removes both at once. Each run also drops any ``dbx_u`` login that no active record uses, so a login left behind by a failure does not stay.
+
+Where there is no bastion the loop does not start. The server says so once in its log when it starts.
 
 Security configuration
 -----------------------

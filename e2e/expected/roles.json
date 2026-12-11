@@ -9,6 +9,7 @@
       },
       "Participant data": {
         "Studies": "view",
+        "Corpus export": "view",
         "Conversations": "view",
         "Utterances": "view",
         "Survey responses": "view",
@@ -34,6 +35,7 @@
     },
     "forbidden": [
       "/api/admin/studies/",
+      "/api/admin/corpus-export/",
       "/api/admin/chatbot/conversation/",
       "/api/admin/chatbot/utterance/",
       "/api/admin/chatbot/surveyingesttoken/",
@@ -51,6 +53,7 @@
       },
       "Participant data": {
         "Studies": "view",
+        "Corpus export": "view",
         "Conversations": "view",
         "Utterances": "view",
         "Survey responses": "view",

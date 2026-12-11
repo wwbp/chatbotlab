@@ -21,6 +21,8 @@ from django import forms
 from django.conf import settings
 from django.contrib import admin
 from django.core.exceptions import PermissionDenied
+from django.db.models.signals import pre_delete
+from django.dispatch import receiver
 from django.template.response import TemplateResponse
 from django.utils import timezone
 
@@ -75,12 +77,22 @@ def release_address(access, ip):
     return True
 
 
+@receiver(pre_delete, sender=DatabaseAccess)
+def _clean_up(sender, instance, **kwargs):
+    """However a record goes (the page, the expiry command, its user deleted),
+    its address and its login go first. If either fails, the record stays."""
+    # Without a bastion there is no firewall to ask; the login still goes.
+    instance.address_closed = db_firewall.enabled() and release_address(
+        instance, instance.ip
+    )
+    # DROP USER commits. It runs before any row is deleted.
+    db_logins.drop_login(instance.login_name)
+
+
 def remove(access):
     """Returns whether the address was closed (see release_address)."""
-    closed = release_address(access, access.ip)
-    db_logins.drop_login(access.login_name)
     access.delete()
-    return closed
+    return access.address_closed
 
 
 def _fingerprint(public_key):

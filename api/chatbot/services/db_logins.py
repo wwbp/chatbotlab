@@ -40,6 +40,13 @@ def _grant(cursor, username, tables):
         )
 
 
+def logins() -> set[str]:
+    """The names of the personal logins (dbx_u<user id>) on the server."""
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT User FROM mysql.user WHERE User LIKE %s", ["dbx\\_u%"])
+        return {name for (name,) in cursor.fetchall()}
+
+
 def create_login(username: str, tables: list[str]) -> str:
     """Create the login, able to SELECT from `tables` only; return its password."""
     _check_username(username)

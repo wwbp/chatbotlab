@@ -185,6 +185,22 @@ def studies_view(request):
     )
 
 
+def study_conversations(params):
+    """The conversations of the one study a query string names, narrowed by
+    the page's filters. Raises ValueError, with words for the client, if it
+    names none or a date is not one."""
+    if "study_name" in params:
+        study = {"study_name": params["study_name"]}
+    elif params.get("study_name__isnull") == "True":
+        study = {"study_name__isnull": True}
+    else:
+        raise ValueError("study_name is required.")
+    form = StudyFilterForm(params)
+    if not form.is_valid():
+        raise ValueError("Dates must be YYYY-MM-DD.")
+    return form.conversations().filter(**study)
+
+
 EXPORT_FILES = (
     ("conversations.csv", Conversation),
     ("utterances.csv", Utterance),
@@ -211,17 +227,10 @@ def studies_export_view(request):
     if not allowed:
         raise PermissionDenied
 
-    form = StudyFilterForm(request.GET)
-    if "study_name" in request.GET:
-        study = {"study_name": request.GET["study_name"]}
-    elif request.GET.get("study_name__isnull") == "True":
-        study = {"study_name__isnull": True}
-    else:
-        return HttpResponseBadRequest("study_name is required.")
-    if not form.is_valid():
-        return HttpResponseBadRequest("Dates must be YYYY-MM-DD.")
-
-    conversations = form.conversations().filter(**study)
+    try:
+        conversations = study_conversations(request.GET)
+    except ValueError as error:
+        return HttpResponseBadRequest(str(error))
     if not conversations.exists():
         raise Http404("No conversations match this study and these filters.")
 

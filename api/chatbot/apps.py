@@ -11,7 +11,9 @@ class ChatbotConfig(AppConfig):
     name = "chatbot"
 
     def ready(self):
-        from . import access_log  # noqa: F401 — connects the auth-signal receivers
+        # Imported for their signal receivers: the auth signals, and the
+        # clean-up when a Database access record is deleted.
+        from . import access_log, admin_database_access  # noqa: F401
 
 
 class ChatbotLabAdminConfig(admin_apps.AdminConfig):

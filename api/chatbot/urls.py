@@ -1,6 +1,7 @@
 from django.conf import settings
 from django.urls import path
 
+from .corpus_export import corpus_export_view
 from .services.avatar import AvatarAPIView, AvatarDetailAPIView
 from .services.bots import BotDetailAPIView, ListBotsAPIView
 from .services.conversation import InitializeConversationAPIView
@@ -24,6 +25,8 @@ urlpatterns = [
     path("api/health/ready/", health_ready, name="health_ready"),
     # The database bastion calls exactly this path.
     path("api/db-access/keys/", db_access_keys, name="db_access_keys"),
+    # A study as a ConvoKit corpus, for ckviz; a personal token, not a session.
+    path("api/export/corpus.zip", corpus_export_view, name="corpus_export"),
     path(
         "api/initialize_conversation/",
         InitializeConversationAPIView.as_view(),
