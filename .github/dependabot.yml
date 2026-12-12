@@ -10,12 +10,18 @@
 # test_dependency_security.py asserts at runtime. If Dependabot raises one of
 # those, that test is what proves the running image actually got the new
 # version rather than a stale layer.
+#
+# Version updates go to staging, like every other change: staging -> release
+# pull request -> main, and main deploys to production. GitHub ignores
+# target-branch for security updates: those still open against main, so
+# recreate them on a branch from staging.
 version: 2
 
 updates:
   # ── Backend: Pipfile / Pipfile.lock ────────────────────────────────────────
   - package-ecosystem: pip
     directory: /api
+    target-branch: staging
     schedule:
       interval: weekly
       day: monday
@@ -29,6 +35,7 @@ updates:
   # ── Frontend: package.json / package-lock.json ─────────────────────────────
   - package-ecosystem: npm
     directory: /web
+    target-branch: staging
     schedule:
       interval: weekly
       day: monday
@@ -44,6 +51,7 @@ updates:
   # aws-actions/configure-aws-credentials@v4 target a deprecated Node version.
   - package-ecosystem: github-actions
     directory: /
+    target-branch: staging
     schedule:
       interval: weekly
       day: monday
