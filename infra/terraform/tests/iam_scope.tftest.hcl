@@ -191,8 +191,8 @@ run "test_database_is_private_and_encrypted" {
   }
 }
 
-# The app calls converse/converse_stream (bedrock_engine.py, check_models,
-# validate_bedrock_models). Converse/ConverseStream are authorised by
+# The app calls InvokeModel (engines/stock.py, check_models) and Converse
+# (validate_bedrock_models). Converse/ConverseStream are authorised by
 # InvokeModel/InvokeModelWithResponseStream; the Converse* entries are kept in
 # case AWS adds them as separate actions. Never drop InvokeModel*.
 # Resources: Anthropic foundation models in any region (a us. cross-region

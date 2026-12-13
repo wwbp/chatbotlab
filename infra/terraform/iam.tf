@@ -85,8 +85,8 @@ resource "aws_iam_role_policy" "eb_instance_application_access" {
         Resource = aws_s3_bucket.application_data.arn
       },
       {
-        # The application calls Bedrock's Converse and ConverseStream
-        # (bedrock_engine.py, check_models, validate_bedrock_models) with
+        # The application calls Bedrock's InvokeModel (engines/stock.py,
+        # check_models) and Converse (validate_bedrock_models) with
         # the instance role's credentials: no static keys. Every model it
         # offers or still serves is Anthropic, mostly through us.* cross-region
         # inference profiles. A profile call is authorised on the profile ARN

@@ -14,8 +14,15 @@ from django.test import RequestFactory, override_settings
 
 from server.engine import initialize_engine, initialize_engine_from_model
 
-KEYS = ("aws_access_key_id", "aws_secret_access_key", "aws_session_token")
-BEDROCK_CLIENT = "chatbot.engines.bedrock_engine.boto3.client"
+KEYS = (
+    "aws_access_key_id",
+    "aws_secret_access_key",
+    "aws_session_token",
+    # the Anthropic SDK's Bedrock client spells them this way
+    "aws_access_key",
+    "aws_secret_key",
+)
+BEDROCK_CLIENT = "chatbot.engines.stock.AsyncAnthropicBedrock"
 
 
 @pytest.fixture
@@ -54,7 +61,7 @@ def test_bedrock_engine_uses_default_chain_without_keys(no_static_keys, build):
     with patch(BEDROCK_CLIENT) as factory:
         build()
     _no_credentials(factory)
-    assert factory.call_args.kwargs["region_name"] == "us-east-1"
+    assert factory.call_args.kwargs["aws_region"] == "us-east-1"
 
 
 @pytest.mark.parametrize(
@@ -64,11 +71,11 @@ def test_bedrock_engine_uses_default_chain_without_keys(no_static_keys, build):
         lambda: initialize_engine_from_model(BEDROCK_MODEL),
     ],
 )
-def test_bedrock_engine_passes_dev_keys_when_set(dev_keys, build):
+def test_bedrock_engine_leaves_dev_keys_to_the_default_chain(dev_keys, build):
+    """Local keys in the environment are found by the chain, never passed on."""
     with patch(BEDROCK_CLIENT) as factory:
         build()
-    assert factory.call_args.kwargs["aws_access_key_id"] == "dev-key"
-    assert factory.call_args.kwargs["aws_secret_access_key"] == "dev-secret"
+    _no_credentials(factory)
 
 
 # SESBackend and validate_bedrock_models: test_email_backend.py and
