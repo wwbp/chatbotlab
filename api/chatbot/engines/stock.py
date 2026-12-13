@@ -48,10 +48,15 @@ _CHAT = {
     "max_tokens": MAX_TOKENS,
 }
 # OpenAI's GPT models take tools only in the Responses style. They reject
-# max_tokens, and their reasoning counts against any limit, so none is sent
-# (as for GPT-5 on OpenAI's own API). store=False: Bedrock keeps no copy of
-# the conversation.
-_RESPONSES = {"max_context_size": 128_000, "api_type": "responses", "store": False}
+# max_tokens; the Responses limit also counts their reasoning, so it is four
+# times the others': room to think, and still an upper limit on every request.
+# store=False: Bedrock keeps no copy of the conversation.
+_RESPONSES = {
+    "max_context_size": 128_000,
+    "api_type": "responses",
+    "store": False,
+    "max_output_tokens": 4 * MAX_TOKENS,
+}
 OPENAI_STYLE_MODELS = {
     # open weights
     "openai.gpt-oss-120b-1:0": _CHAT,

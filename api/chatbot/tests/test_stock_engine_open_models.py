@@ -232,8 +232,10 @@ async def test_gpt_models_use_the_responses_style_and_are_not_stored():
     assert body["store"] is False
     assert "You are a dictionary." in json.dumps(body)
     assert [t["name"] for t in body["tools"]] == ["lookup"]
-    # these models reject max_tokens, and reasoning counts against any limit
-    assert not {"max_tokens", "max_output_tokens", "temperature"} & set(body)
+    # Every request has an upper limit. These models reject max_tokens, and
+    # their reasoning counts against the limit, so it is a roomier one.
+    assert body["max_output_tokens"] == 4000
+    assert not {"max_tokens", "temperature"} & set(body)
     assert "crab" in json.dumps(json.loads(requests[1].content)["input"])
 
 
