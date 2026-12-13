@@ -205,8 +205,10 @@ def test_seeded_bots_never_get_a_retired_model(db):
     from django.core.management import call_command
 
     Model.get_or_create_default_models()
-    Model.objects.filter(model_id="gpt-4o-mini").update(is_active=False)
+    Model.objects.filter(model_id="us.anthropic.claude-haiku-5-5").update(
+        is_active=False
+    )
     assert not Bot.get_default_model().retired
-    call_command("load_bots")  # config.json asks for gpt-4o-mini
+    call_command("load_bots")  # config.json asks for Claude Haiku 5.5
     seeded = Bot.objects.get(name="Helpful Assistant")
     assert not seeded.ai_model.retired

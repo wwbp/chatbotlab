@@ -132,8 +132,8 @@ class TestBotsView(TestCase):
             self._staff_client(),
             {
                 "name": name,
-                "model_type": "OpenAI",
-                "model_id": "gpt-4o-mini",
+                "model_type": "Bedrock",
+                "model_id": "us.anthropic.claude-haiku-5-5",
                 "prompt": "Hello.",
             },
         )

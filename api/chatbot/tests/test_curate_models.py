@@ -42,10 +42,11 @@ CURATED = {
 }
 
 
-# Added to the defaults after the migration: open-weight models and OpenAI's
-# GPT models, all on Bedrock.
-# No migration: get_or_create_default_models creates missing rows at start.
-OFFERED = CURATED | {
+# What is offered now. Since the migration: open-weight models and GPT-6 were
+# added on Bedrock (no migration: get_or_create_default_models creates missing
+# rows at start), and the three GPT models on OpenAI's own API were turned off
+# (migration 0053, test_stop_offering_direct_gpt.py).
+OFFERED = {c for c in CURATED if c[0] != "OpenAI"} | {
     ("Bedrock", "openai.gpt-oss-120b-1:0"),
     ("Bedrock", "mistral.mistral-large-3-675b-instruct"),
     ("Bedrock", "qwen.qwen3-next-80b-a3b"),
