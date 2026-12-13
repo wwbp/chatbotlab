@@ -34,7 +34,9 @@ class TestBotsView(TestCase):
 
     def setUp(self):
         Model.get_or_create_default_models()
-        self.model = Model.objects.get(provider__name="OpenAI", model_id="gpt-4o-mini")
+        self.model = Model.objects.get(
+            provider__name="Bedrock", model_id="us.anthropic.claude-haiku-5-5"
+        )
         self.staff = User.objects.create_user(
             username=f"staff_{uuid.uuid4().hex[:6]}",
             password="pass",
@@ -46,8 +48,8 @@ class TestBotsView(TestCase):
             name=f"bot_{uuid.uuid4().hex[:8]}",
             prompt="Test prompt.",
             ai_model=self.model,
-            model_type="OpenAI",
-            model_id="gpt-4o-mini",
+            model_type="Bedrock",
+            model_id="us.anthropic.claude-haiku-5-5",
         )
 
     def _staff_client(self):
@@ -209,8 +211,8 @@ class TestBotsView(TestCase):
             name=f"del_{uuid.uuid4().hex[:6]}",
             prompt="Temp.",
             ai_model=self.model,
-            model_type="OpenAI",
-            model_id="gpt-4o-mini",
+            model_type="Bedrock",
+            model_id="us.anthropic.claude-haiku-5-5",
         )
         with patch("chatbot.services.bots.delete"):
             r = self._staff_client().delete(DETAIL_URL.format(temp.pk))

@@ -22,7 +22,7 @@ import pytest
 from django.apps import apps as global_apps
 from django.core.management import call_command
 
-from chatbot.models import CURATED_MODELS, Bot, Model
+from chatbot.models import CURATED_MODELS, Bot, Model, ModelProvider
 
 _migration = importlib.import_module("chatbot.migrations.0053_stop_offering_direct_gpt")
 DIRECT_GPT = {"gpt-4o-mini", "gpt-4.1", "gpt-5-mini"}
@@ -39,10 +39,12 @@ def _active(provider):
 @pytest.fixture
 def offered_again(db):
     """The world before the migration: the three are offered, one has a bot."""
-    Model.objects.filter(provider__name="OpenAI", model_id__in=DIRECT_GPT).update(
-        is_active=True
-    )
-    model = Model.objects.get(provider__name="OpenAI", model_id="gpt-4o-mini")
+    openai = ModelProvider.objects.get_or_create(name="OpenAI")[0]
+    for model_id in DIRECT_GPT:
+        Model.objects.update_or_create(
+            provider=openai, model_id=model_id, defaults={"is_active": True}
+        )
+    model = Model.objects.get(provider=openai, model_id="gpt-4o-mini")
     return Bot.objects.create(
         name=f"b_{uuid.uuid4().hex[:6]}", prompt="p", ai_model=model
     )
@@ -51,6 +53,8 @@ def offered_again(db):
 def test_the_migration_turns_exactly_those_three_off(offered_again):
     bedrock_before = _active("Bedrock")
     rows_before = set(Model.objects.values_list("pk", flat=True))
+
+    assert _active("OpenAI") == DIRECT_GPT
 
     _migration.stop_offering(global_apps, None)
 
