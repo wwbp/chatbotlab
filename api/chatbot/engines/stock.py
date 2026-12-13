@@ -68,6 +68,8 @@ def bedrock_claude_engine(model_id: str, **client_options) -> BedrockClaudeEngin
     """
     bare = _bare(model_id)
     client_options.setdefault("aws_region", os.getenv("AWS_REGION", "us-east-1"))
+    # The SDK waits ten minutes by default; the old boto3 client waited 60 s.
+    client_options.setdefault("timeout", 60.0)
     sampling = (
         {} if bare.startswith(_NO_SAMPLING_PARAMS) else {"temperature": TEMPERATURE}
     )

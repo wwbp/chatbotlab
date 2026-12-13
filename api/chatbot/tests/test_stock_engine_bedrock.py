@@ -12,11 +12,14 @@ Coverage:
   - every model the app knows gets its full context window
   - a reasoning block before the text is not part of the reply
   - a reply with no text is an error, never saved as an empty message
+  - a Bedrock error is raised, never returned as a reply
+  - a call that hangs is cut off within a minute, not the SDK's ten
   - one live call with a tool (integration, skipped by default)
 """
 
 import json
 
+import anthropic
 import httpx
 import pytest
 from kani import AIFunction, ChatRole, Kani
@@ -180,6 +183,22 @@ async def test_a_reply_with_no_text_is_an_error():
 
     with pytest.raises(RuntimeError, match="no text"):
         await _round(fake)
+
+
+@pytest.mark.asyncio
+async def test_a_bedrock_error_is_raised_not_returned_as_a_reply():
+    def refuse(request):
+        return httpx.Response(400, json={"message": "The model is not available."})
+
+    with pytest.raises(anthropic.BadRequestError):
+        await _round(refuse)
+
+
+def test_a_hanging_call_is_cut_off_within_a_minute():
+    # The SDK waits ten minutes by default; the web server gives up at two.
+    timeout = bedrock_claude_engine(MODEL, aws_region="us-east-1").client.timeout
+
+    assert timeout.read <= 60
 
 
 @pytest.mark.integration

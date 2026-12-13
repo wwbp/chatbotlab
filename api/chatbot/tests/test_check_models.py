@@ -15,6 +15,7 @@ Coverage:
   - --all includes retired models, whose failures don't fail the run
   - the command never writes to the database
   - the request the app sends gpt-5-mini
+  - a Bedrock Claude reply through the app's own call (kani_reply)
 """
 
 import os
@@ -31,6 +32,7 @@ from openai.types.chat import ChatCompletion
 
 from chatbot.models import Model
 from chatbot.services.runchat import kani_reply
+from chatbot.tests.test_stock_engine_bedrock import FakeBedrock, _engine
 from server.engine import initialize_engine_from_model
 
 FACTORY = "chatbot.management.commands.check_models.initialize_engine_from_model"
@@ -175,3 +177,22 @@ def test_gpt5_mini_request_carries_no_params_it_rejects():
     assert sent["model"] == "gpt-5-mini"
     for rejected in ("max_tokens", "temperature", "top_p"):
         assert rejected not in sent
+
+
+def test_a_bedrock_reply_through_the_apps_own_call():
+    """kani_reply on the real engine: a chat that opens with the bot's greeting,
+    and a reply whose reasoning block comes before its text."""
+    fake = FakeBedrock(
+        [
+            {"type": "thinking", "thinking": "hm", "signature": "sig"},
+            {"type": "text", "text": "OK"},
+        ]
+    )
+    history = [ChatMessage.assistant("Hi, I am your study bot.")]
+
+    reply = async_to_sync(kani_reply)(_engine(fake), "Be brief.", history, "Say OK.")
+
+    assert reply == "OK"
+    sent = fake.body()
+    assert "Be brief." in str(sent["system"])
+    assert [m["role"] for m in sent["messages"]] == ["assistant", "user"]
