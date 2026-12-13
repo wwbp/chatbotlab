@@ -1,8 +1,9 @@
 """Bedrock models through kani's own engines.
 
 A route to a model is a client, not a new engine. Claude goes through kani's
-Anthropic engine with the Anthropic SDK's Bedrock client; open-weight models go
-through kani's OpenAI engine pointed at Bedrock's OpenAI-style endpoint. Both
+Anthropic engine with the Anthropic SDK's Bedrock client; open-weight models and
+OpenAI's GPT models go through kani's OpenAI engine pointed at Bedrock's
+OpenAI-style endpoint. Both
 sign each call with AWS credentials, so no API key is involved, and kani does
 the rest (system prompt, tool calls, reasoning blocks).
 """
@@ -37,14 +38,28 @@ _NO_SAMPLING_PARAMS = (
     "claude-opus-5-5",
 )
 
-# The open-weight models the app serves, each checked with a real tool call,
-# and the context window kani may fill.
-# ponytail: 128k for all is a safe floor, not each model's real limit; it only
-# decides when old messages are dropped. Raise per model if long chats need it.
-OPEN_MODELS = {
-    "openai.gpt-oss-120b-1:0": 128_000,
-    "mistral.mistral-large-3-675b-instruct": 128_000,
-    "qwen.qwen3-next-80b-a3b": 128_000,
+# The models served through Bedrock's OpenAI-style endpoint, each checked with
+# a real tool call, and what kani's OpenAI engine is given for each.
+# ponytail: 128k context for all is a safe floor, not each model's real limit;
+# it only decides when old messages are dropped. Raise per model if needed.
+_CHAT = {
+    "max_context_size": 128_000,
+    "api_type": "chat_completions",
+    "max_tokens": MAX_TOKENS,
+}
+# OpenAI's GPT models take tools only in the Responses style. They reject
+# max_tokens, and their reasoning counts against any limit, so none is sent
+# (as for GPT-5 on OpenAI's own API). store=False: Bedrock keeps no copy of
+# the conversation.
+_RESPONSES = {"max_context_size": 128_000, "api_type": "responses", "store": False}
+OPENAI_STYLE_MODELS = {
+    # open weights
+    "openai.gpt-oss-120b-1:0": _CHAT,
+    "mistral.mistral-large-3-675b-instruct": _CHAT,
+    "qwen.qwen3-next-80b-a3b": _CHAT,
+    # OpenAI's own
+    "us.openai.gpt-6.3-astra": _RESPONSES,
+    "us.openai.gpt-6.2-sol": _RESPONSES,
 }
 
 
@@ -141,7 +156,7 @@ def bedrock_claude_engine(model_id: str, **client_options) -> BedrockClaudeEngin
 def bedrock_openai_engine(
     model_id: str, *, region=None, credentials=None, transport=None
 ) -> BedrockOpenAIEngine:
-    """The engine for one open-weight Bedrock model.
+    """The engine for one model on Bedrock's OpenAI-style endpoint.
 
     `credentials` and `transport` are for tests; by default the credentials
     come from the default AWS chain, as for Claude.
@@ -157,11 +172,7 @@ def bedrock_openai_engine(
         ),
     )
     return BedrockOpenAIEngine(
-        model=model_id,
-        client=client,
-        max_context_size=OPEN_MODELS[model_id],
-        api_type="chat_completions",
-        max_tokens=MAX_TOKENS,
+        model=model_id, client=client, **OPENAI_STYLE_MODELS[model_id]
     )
 
 
@@ -169,9 +180,9 @@ def bedrock_engine(model_id: str):
     """The engine for any Bedrock model the app serves."""
     if "anthropic." in model_id:
         return bedrock_claude_engine(model_id)
-    if model_id in OPEN_MODELS:
+    if model_id in OPENAI_STYLE_MODELS:
         return bedrock_openai_engine(model_id)
     raise ValueError(
         f"{model_id} is not a Bedrock model this app can serve. It serves Claude "
-        f"models and: {', '.join(sorted(OPEN_MODELS))}."
+        f"models and: {', '.join(sorted(OPENAI_STYLE_MODELS))}."
     )

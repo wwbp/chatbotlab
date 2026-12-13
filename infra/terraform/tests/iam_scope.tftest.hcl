@@ -200,7 +200,9 @@ run "test_database_is_private_and_encrypted" {
 # in the destination region) plus this account's us.anthropic.* inference
 # profiles in the stack's region, plus each open-weight model the app offers,
 # by exact name, in the stack's region (they are called on demand, with no
-# cross-region profile). No bedrock:*, no "*" resource, no marketplace.
+# cross-region profile), and the two GPT models with their us. profiles and
+# the account's default Bedrock project, which the Responses style is
+# authorised on. No bedrock:*, no "*" resource, no marketplace.
 run "instance_role_bedrock_is_invoke_on_named_models_only" {
   command = plan
 
@@ -247,7 +249,12 @@ run "instance_role_bedrock_is_invoke_on_named_models_only" {
       "arn:aws:bedrock:us-east-1::foundation-model/openai.gpt-oss-120b-1:0",
       "arn:aws:bedrock:us-east-1::foundation-model/mistral.mistral-large-3-675b-instruct",
       "arn:aws:bedrock:us-east-1::foundation-model/qwen.qwen3-next-80b-a3b",
+      "arn:aws:bedrock:*::foundation-model/openai.gpt-6.3-astra",
+      "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.openai.gpt-6.3-astra",
+      "arn:aws:bedrock:*::foundation-model/openai.gpt-6.2-sol",
+      "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.openai.gpt-6.2-sol",
+      "arn:aws:bedrock:us-east-1:123456789012:project/default",
     ])
-    error_message = "Bedrock must be granted on Anthropic models, this account's us.anthropic.* inference profiles, and the named open-weight models only, never on \"*\"."
+    error_message = "Bedrock must be granted on Anthropic models, this account's us.anthropic.* inference profiles, and the named open-weight and GPT models only, never on \"*\"."
   }
 }

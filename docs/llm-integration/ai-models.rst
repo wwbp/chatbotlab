@@ -33,9 +33,12 @@ Models offered for new bots
    * - Qwen3 Next 80B (open weights)
      - Amazon Bedrock
      - Open-weight model from Alibaba's Qwen team.
+   * - GPT-6.3 Astra, GPT-6.2 Sol
+     - Amazon Bedrock
+     - OpenAI's current models, with no OpenAI key.
    * - GPT-4o Mini, GPT-4.1, GPT-5 Mini
      - OpenAI
-     - Needs the OpenAI API key (see :doc:`api-keys`).
+     - Older GPT models. Need the OpenAI API key (see :doc:`api-keys`).
 
 Every model on this list is checked with a real call before it is offered.
 

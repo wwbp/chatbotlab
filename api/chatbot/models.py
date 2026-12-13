@@ -266,6 +266,17 @@ CURATED_MODELS = {
             "display_name": "Qwen3 Next 80B (open weights)",
             "capabilities": ["Chat", "Reasoning"],
         },
+        # OpenAI's GPT models on Bedrock: no OpenAI key, same three places.
+        {
+            "model_id": "us.openai.gpt-6.3-astra",
+            "display_name": "GPT-6.3 Astra",
+            "capabilities": ["Chat", "Reasoning", "Code", "Analysis"],
+        },
+        {
+            "model_id": "us.openai.gpt-6.2-sol",
+            "display_name": "GPT-6.2 Sol",
+            "capabilities": ["Chat", "Reasoning", "Code", "Analysis"],
+        },
     ],
     "OpenAI": [
         {
