@@ -14,6 +14,7 @@ Topics Covered
 - **Choosing an LLM Provider:** GPT-4o, Claude Opus, Llama 3, and more  
 - **Setting API Keys:** Securely manage keys for each provider  
 - **System Prompt Format:** The standard structure every bot's prompt follows
+- **How a Reply Is Made:** One message from the browser to the reply, step by step
 
 .. toctree::
    :maxdepth: 1
@@ -21,3 +22,4 @@ Topics Covered
    ai-models
    api-keys
    system-prompt-format
+   how-a-reply-is-made
