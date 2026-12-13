@@ -42,6 +42,18 @@ CURATED = {
 }
 
 
+# Added to the defaults after the migration: open-weight models and OpenAI's
+# GPT models, all on Bedrock.
+# No migration: get_or_create_default_models creates missing rows at start.
+OFFERED = CURATED | {
+    ("Bedrock", "openai.gpt-oss-120b-1:0"),
+    ("Bedrock", "mistral.mistral-large-3-675b-instruct"),
+    ("Bedrock", "qwen.qwen3-next-80b-a3b"),
+    ("Bedrock", "us.openai.gpt-6.3-astra"),
+    ("Bedrock", "us.openai.gpt-6.2-sol"),
+}
+
+
 def _active():
     return set(
         Model.objects.filter(is_active=True).values_list("provider__name", "model_id")
@@ -164,20 +176,21 @@ def test_reverse_changes_nothing(prod_like):
     )
 
 
-def test_migration_and_defaults_agree_on_the_list():
+def test_the_migration_and_the_defaults_each_have_their_list():
     from_models = {(p, m["model_id"]) for p, ms in CURATED_MODELS.items() for m in ms}
     from_migration = {
         (p, m["model_id"]) for p, ms in _migration.CURATED_MODELS.items() for m in ms
     }
-    assert from_models == from_migration == CURATED
+    assert from_migration == CURATED
+    assert from_models == OFFERED
 
 
 @pytest.mark.django_db
 def test_fresh_install_gets_exactly_the_curated_list():
     Model.objects.all().delete()
     Model.get_or_create_default_models()
-    assert set(Model.objects.values_list("provider__name", "model_id")) == CURATED
-    assert _active() == CURATED
+    assert set(Model.objects.values_list("provider__name", "model_id")) == OFFERED
+    assert _active() == OFFERED
 
 
 @pytest.mark.django_db

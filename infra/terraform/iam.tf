@@ -87,8 +87,8 @@ resource "aws_iam_role_policy" "eb_instance_application_access" {
       {
         # The application calls Bedrock's InvokeModel (engines/stock.py,
         # check_models) and Converse (validate_bedrock_models) with
-        # the instance role's credentials: no static keys. Every model it
-        # offers or still serves is Anthropic, mostly through us.* cross-region
+        # the instance role's credentials: no static keys. Most models it
+        # offers or still serves are Anthropic, through us.* cross-region
         # inference profiles. A profile call is authorised on the profile ARN
         # (in this region) and on the foundation model in whichever us-*
         # region it routes to, hence the region wildcard on foundation-model.
@@ -98,7 +98,14 @@ resource "aws_iam_role_policy" "eb_instance_application_access" {
         # Model access is an account setting, so no aws-marketplace actions:
         # a model never used in this account is enabled by an admin invoking
         # it once (first-call marketplace subscription), not by this role.
-        # A model from another provider needs its family added here.
+        # The open-weight models are called on demand in this region through
+        # Bedrock's OpenAI-style endpoint, which InvokeModel also authorises
+        # (checked with a session allowed nothing else). OpenAI's GPT models
+        # go through us.* profiles like Claude, in the Responses style, which
+        # is also authorised on the account's default Bedrock project (the
+        # same check, refused without it). Each model is named
+        # exactly: a new one is added here, in engines/stock.py and in
+        # CURATED_MODELS together.
         Sid    = "InvokeBedrockModels"
         Effect = "Allow"
         Action = [
@@ -110,6 +117,14 @@ resource "aws_iam_role_policy" "eb_instance_application_access" {
         Resource = [
           "arn:aws:bedrock:*::foundation-model/anthropic.*",
           "arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:inference-profile/us.anthropic.*",
+          "arn:aws:bedrock:${var.aws_region}::foundation-model/openai.gpt-oss-120b-1:0",
+          "arn:aws:bedrock:${var.aws_region}::foundation-model/mistral.mistral-large-3-675b-instruct",
+          "arn:aws:bedrock:${var.aws_region}::foundation-model/qwen.qwen3-next-80b-a3b",
+          "arn:aws:bedrock:*::foundation-model/openai.gpt-6.3-astra",
+          "arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:inference-profile/us.openai.gpt-6.3-astra",
+          "arn:aws:bedrock:*::foundation-model/openai.gpt-6.2-sol",
+          "arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:inference-profile/us.openai.gpt-6.2-sol",
+          "arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:project/default",
         ]
       },
     ]
