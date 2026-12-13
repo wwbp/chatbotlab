@@ -35,7 +35,9 @@ SENTINEL = _migration.SENTINEL
 @pytest.fixture
 def conv(db):
     Model.get_or_create_default_models()
-    model = Model.objects.get(provider__name="OpenAI", model_id="gpt-4o-mini")
+    model = Model.objects.get(
+        provider__name="Bedrock", model_id="us.anthropic.claude-haiku-5-5"
+    )
     bot = Bot.objects.create(name="backfill_bot", prompt="p", ai_model=model)
     conversation = Conversation.objects.create(
         conversation_id="conv_backfill",

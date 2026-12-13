@@ -249,21 +249,32 @@ CURATED_MODELS = {
             "display_name": "Claude Opus 5.5",
             "capabilities": _CLAUDE,
         },
-    ],
-    "OpenAI": [
+        # Open-weight models, hosted by AWS. Each must also be in
+        # engines/stock.py (OPEN_MODELS) and in the instance role (iam.tf).
         {
-            "model_id": "gpt-4o-mini",
-            "display_name": "GPT-4o Mini",
-            "capabilities": ["Chat", "Vision", "Audio", "Reasoning"],
+            "model_id": "openai.gpt-oss-120b-1:0",
+            "display_name": "GPT-OSS 120B (open weights)",
+            "capabilities": ["Chat", "Reasoning"],
         },
         {
-            "model_id": "gpt-4.1",
-            "display_name": "GPT-4.1",
-            "capabilities": ["Chat", "Reasoning", "Analysis"],
+            "model_id": "mistral.mistral-large-3-675b-instruct",
+            "display_name": "Mistral Large 3 (open weights)",
+            "capabilities": ["Chat", "Reasoning"],
         },
         {
-            "model_id": "gpt-5-mini",
-            "display_name": "GPT-5 Mini",
+            "model_id": "qwen.qwen3-next-80b-a3b",
+            "display_name": "Qwen3 Next 80B (open weights)",
+            "capabilities": ["Chat", "Reasoning"],
+        },
+        # OpenAI's GPT models on Bedrock: no OpenAI key, same three places.
+        {
+            "model_id": "us.openai.gpt-6.3-astra",
+            "display_name": "GPT-6.3 Astra",
+            "capabilities": ["Chat", "Reasoning", "Code", "Analysis"],
+        },
+        {
+            "model_id": "us.openai.gpt-6.2-sol",
+            "display_name": "GPT-6.2 Sol",
             "capabilities": ["Chat", "Reasoning", "Code", "Analysis"],
         },
     ],
@@ -714,11 +725,14 @@ class Bot(models.Model):
         # Ensure default models exist
         Model.get_or_create_default_models()
 
-        # The first offered model (preferably GPT-4o Mini); never a retired one.
+        # The first offered model (preferably Claude Haiku 5.5, the fastest
+        # and cheapest on Bedrock); never a retired one.
         offered = Model.objects.filter(is_active=True, provider__is_active=True)
         try:
             return (
-                offered.filter(provider__name="OpenAI", model_id="gpt-4o-mini").first()
+                offered.filter(
+                    provider__name="Bedrock", model_id="us.anthropic.claude-haiku-5-5"
+                ).first()
                 or offered.first()
             )
         except Exception:

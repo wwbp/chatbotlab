@@ -31,7 +31,10 @@ def db_models(db):
 
 @pytest.fixture
 def openai_model(db_models):
-    return Model.objects.get(provider__name="OpenAI", model_id="gpt-4o-mini")
+    # The name is historical: the default test model is the app's default, on Bedrock.
+    return Model.objects.get(
+        provider__name="Bedrock", model_id="us.anthropic.claude-haiku-5-5"
+    )
 
 
 @pytest.fixture

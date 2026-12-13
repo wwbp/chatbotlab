@@ -210,8 +210,8 @@ def test_config_editor_can_create_and_update_bots_but_not_delete(make_bot):
         "/api/bots/",
         {
             "name": f"b_{uuid.uuid4().hex[:6]}",
-            "model_type": "OpenAI",
-            "model_id": "gpt-4o-mini",
+            "model_type": "Bedrock",
+            "model_id": "us.anthropic.claude-haiku-5-5",
         },
     )
     assert created.status_code == 201
