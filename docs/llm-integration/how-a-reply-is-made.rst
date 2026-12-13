@@ -96,7 +96,7 @@ conversation.
 
 The persona is picked once and stays for the whole conversation. The copy of the
 bot's settings is a record of how the bot was set up when the conversation
-began.
+began; see *Settings take effect at once* below.
 
 Follow-up when the participant goes quiet
 -----------------------------------------
@@ -172,6 +172,22 @@ What each admin setting changes
      - Avatar type, prompt, image
      - What the chat page shows. Not sent to the model.
 
+Settings take effect at once
+----------------------------
+
+Each message uses the bot's settings as they are at that moment. This is a
+deliberate rule: a fix to a prompt or a setting reaches every conversation
+straight away, including ones already under way.
+
+The copy of the settings saved when a conversation starts is a record of how
+the bot was set up at that point. It is not what later messages use. To see
+exactly what the model was sent for any one message, read that message's saved
+prompt (below).
+
+**For a running study:** do not edit a bot that participants are talking to,
+unless you mean to change it for all of them. To try a change, use *Save as
+new* to make a copy and edit the copy.
+
 What is saved for each message
 ------------------------------
 
@@ -187,9 +203,6 @@ Where the code does not yet follow this standard
 
 These are known gaps, listed so nobody is surprised by them.
 
-- **Settings are read live.** Each message uses the bot's settings as they are
-  at that moment, not the copy saved when the conversation started. Editing a
-  bot during a study changes conversations already under way.
 - **Only participant messages are moderated.** Bot replies and follow-ups are
   not checked.
 - **Follow-up is a second copy of the reply steps.** It must be kept in line
