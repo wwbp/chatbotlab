@@ -7,7 +7,7 @@ import random
 from asgiref.sync import sync_to_async
 from django.core.cache import cache
 from django.db import close_old_connections
-from kani import Kani
+from kani import ChatRole, Kani
 
 from server.engine import get_or_create_engine_from_model
 
@@ -150,18 +150,34 @@ async def save_chat_to_db(
         traceback.print_exc()
 
 
-async def kani_reply(engine, system_prompt, chat_history, query):
+def reply_text(messages) -> str:
+    """The participant's reply from one model round: the model's last text.
+
+    A round with a tool yields the model's request, the tool's raw result and
+    the model's final answer. Only the answer is the reply; a tool result is
+    never part of it.
+    """
+    texts = [
+        msg.text.strip()
+        for msg in messages
+        if msg.role != ChatRole.FUNCTION and isinstance(msg.text, str)
+    ]
+    return next((text for text in reversed(texts) if text), "")
+
+
+async def kani_reply(engine, system_prompt, chat_history, query, functions=None):
     """Send one message through kani and return the reply text.
 
     run_chat_round's LLM call; check_models uses it too, so a model check
     exercises exactly what a participant's message does.
     """
-    kani = Kani(engine, system_prompt=system_prompt, chat_history=chat_history)
-    response_text = ""
-    async for msg in kani.full_round(query=query):
-        if hasattr(msg, "text") and isinstance(msg.text, str):
-            response_text += msg.text + " "
-    return response_text.strip()
+    kani = Kani(
+        engine,
+        system_prompt=system_prompt,
+        chat_history=chat_history,
+        functions=functions,
+    )
+    return reply_text([msg async for msg in kani.full_round(query=query)])
 
 
 async def run_chat_round(bot_name, conversation_id, participant_id, message):
