@@ -196,9 +196,9 @@ async def test_a_bedrock_error_is_raised_not_returned_as_a_reply():
 
 def test_a_hanging_call_is_cut_off_within_a_minute():
     # The SDK waits ten minutes by default; the web server gives up at two.
-    timeout = bedrock_claude_engine(MODEL, aws_region="us-east-1").client.timeout
+    client = bedrock_claude_engine(MODEL, aws_region="us-east-1").client
 
-    assert timeout.read <= 60
+    assert httpx.Timeout(client.timeout).read <= 60
 
 
 @pytest.mark.integration
