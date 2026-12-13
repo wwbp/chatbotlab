@@ -11,7 +11,7 @@ Amazon Bedrock) and configuring the appropriate API key.
 Topics Covered
 --------------
 
-- **Choosing an LLM Provider:** GPT-4o, Claude Opus, Llama 3, and more  
+- **Choosing a Model:** Claude, open-weight models and GPT, and how each is reached
 - **Setting API Keys:** Securely manage keys for each provider  
 - **System Prompt Format:** The standard structure every bot's prompt follows
 - **How a Reply Is Made:** One message from the browser to the reply, step by step
