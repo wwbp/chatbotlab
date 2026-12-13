@@ -36,7 +36,9 @@ UPLOAD_URL = "/api/upload_voice_utterance/"
 class TestGetRealtimeSession(TestCase):
     def setUp(self):
         Model.get_or_create_default_models()
-        model = Model.objects.get(provider__name="OpenAI", model_id="gpt-4o-mini")
+        model = Model.objects.get(
+            provider__name="Bedrock", model_id="us.anthropic.claude-haiku-5-5"
+        )
         self.bot = Bot.objects.create(
             name=f"bot_{uuid.uuid4().hex[:8]}",
             prompt="Test.",
@@ -96,7 +98,9 @@ class TestGetRealtimeSession(TestCase):
 class TestUploadVoiceUtterance(TestCase):
     def setUp(self):
         Model.get_or_create_default_models()
-        model = Model.objects.get(provider__name="OpenAI", model_id="gpt-4o-mini")
+        model = Model.objects.get(
+            provider__name="Bedrock", model_id="us.anthropic.claude-haiku-5-5"
+        )
         self.bot = Bot.objects.create(
             name=f"bot_{uuid.uuid4().hex[:8]}",
             prompt="Test.",

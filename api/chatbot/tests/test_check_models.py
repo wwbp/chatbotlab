@@ -30,12 +30,15 @@ from kani import ChatMessage
 from kani.engines.base import BaseEngine, Completion
 from openai.types.chat import ChatCompletion
 
-from chatbot.models import Model
+from chatbot.models import Model, ModelProvider
 from chatbot.services.runchat import kani_reply
 from chatbot.tests.test_stock_engine_bedrock import FakeBedrock, _engine
 from server.engine import initialize_engine_from_model
 
 FACTORY = "chatbot.management.commands.check_models.initialize_engine_from_model"
+# Two models offered for new bots, to make fail.
+SONNET = "us.anthropic.claude-sonnet-4-6"
+HAIKU = "us.anthropic.claude-haiku-5-5"
 
 
 class FakeEngine(BaseEngine):
@@ -97,10 +100,10 @@ def test_every_active_model_is_called_once_and_reported(capsys):
 
 @pytest.mark.django_db
 def test_a_failing_model_is_reported_and_exits_non_zero(capsys):
-    _, error = _run({"gpt-4.1": FakeEngine(error=RuntimeError("boom\ntrace"))})
+    _, error = _run({SONNET: FakeEngine(error=RuntimeError("boom\ntrace"))})
     out = capsys.readouterr().out
     assert error is not None
-    line = next(line for line in out.splitlines() if "gpt-4.1" in line)
+    line = next(line for line in out.splitlines() if SONNET in line)
     assert "FAIL" in line
     assert "boom" in line
     assert "trace" not in out  # one short line per model
@@ -109,9 +112,9 @@ def test_a_failing_model_is_reported_and_exits_non_zero(capsys):
 @pytest.mark.django_db
 def test_an_empty_reply_is_a_failure(capsys):
     """A reasoning model that spends its output on thinking returns no text."""
-    _, error = _run({"gpt-5-mini": FakeEngine(reply="")})
+    _, error = _run({HAIKU: FakeEngine(reply="")})
     assert error is not None
-    line = next(ln for ln in capsys.readouterr().out.splitlines() if "gpt-5-mini" in ln)
+    line = next(ln for ln in capsys.readouterr().out.splitlines() if HAIKU in ln)
     assert "FAIL" in line
 
 
@@ -136,7 +139,7 @@ def test_all_includes_retired_models_without_failing_on_them(capsys):
 @pytest.mark.django_db
 def test_never_writes_to_the_database():
     with CaptureQueriesContext(connection) as queries:
-        _run({"gpt-4.1": FakeEngine(error=RuntimeError("x"))}, "--all")
+        _run({SONNET: FakeEngine(error=RuntimeError("x"))}, "--all")
     writes = [
         q["sql"]
         for q in queries.captured_queries
@@ -150,7 +153,11 @@ def test_never_writes_to_the_database():
 
 @pytest.mark.django_db
 def test_gpt5_mini_request_carries_no_params_it_rejects():
-    model = Model.objects.get(provider__name="OpenAI", model_id="gpt-5-mini")
+    # Not offered for new bots any more, but bots already on it still call it.
+    model = Model.objects.get_or_create(
+        provider=ModelProvider.objects.get_or_create(name="OpenAI")[0],
+        model_id="gpt-5-mini",
+    )[0]
     with patch.dict(os.environ, {"OPENAI_API_KEY": "test-not-a-key"}):
         engine = initialize_engine_from_model(model)
     completion = ChatCompletion.model_validate(

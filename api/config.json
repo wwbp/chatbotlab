@@ -3,14 +3,14 @@
         {
             "name": "Helpful Assistant",
             "prompt": "You are a helpful assistant.",
-            "model_type": "OpenAI",
-            "model_id": "gpt-4o-mini"
+            "model_type": "Bedrock",
+            "model_id": "us.anthropic.claude-haiku-5-5"
         },
         {
             "name": "Doctor",
             "prompt": "You are a doctor talking to a patient.",
-            "model_type": "OpenAI",
-            "model_id": "gpt-4o-mini"
+            "model_type": "Bedrock",
+            "model_id": "us.anthropic.claude-haiku-5-5"
         }
     ]
 }

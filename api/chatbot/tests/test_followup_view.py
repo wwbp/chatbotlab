@@ -57,7 +57,9 @@ class TestFollowupView:
 
     def setUp(self, bot_kwargs=None):
         Model.get_or_create_default_models()
-        self.model = Model.objects.get(provider__name="OpenAI", model_id="gpt-4o-mini")
+        self.model = Model.objects.get(
+            provider__name="Bedrock", model_id="us.anthropic.claude-haiku-5-5"
+        )
         kwargs = {
             "name": f"bot_{uuid.uuid4().hex[:8]}",
             "prompt": "You are a test assistant.",

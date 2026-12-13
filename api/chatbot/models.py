@@ -278,23 +278,6 @@ CURATED_MODELS = {
             "capabilities": ["Chat", "Reasoning", "Code", "Analysis"],
         },
     ],
-    "OpenAI": [
-        {
-            "model_id": "gpt-4o-mini",
-            "display_name": "GPT-4o Mini",
-            "capabilities": ["Chat", "Vision", "Audio", "Reasoning"],
-        },
-        {
-            "model_id": "gpt-4.1",
-            "display_name": "GPT-4.1",
-            "capabilities": ["Chat", "Reasoning", "Analysis"],
-        },
-        {
-            "model_id": "gpt-5-mini",
-            "display_name": "GPT-5 Mini",
-            "capabilities": ["Chat", "Reasoning", "Code", "Analysis"],
-        },
-    ],
 }
 
 
@@ -742,11 +725,14 @@ class Bot(models.Model):
         # Ensure default models exist
         Model.get_or_create_default_models()
 
-        # The first offered model (preferably GPT-4o Mini); never a retired one.
+        # The first offered model (preferably Claude Haiku 5.5, the fastest
+        # and cheapest on Bedrock); never a retired one.
         offered = Model.objects.filter(is_active=True, provider__is_active=True)
         try:
             return (
-                offered.filter(provider__name="OpenAI", model_id="gpt-4o-mini").first()
+                offered.filter(
+                    provider__name="Bedrock", model_id="us.anthropic.claude-haiku-5-5"
+                ).first()
                 or offered.first()
             )
         except Exception:

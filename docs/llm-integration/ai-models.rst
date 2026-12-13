@@ -36,9 +36,6 @@ Models offered for new bots
    * - GPT-6.3 Astra, GPT-6.2 Sol
      - Amazon Bedrock
      - OpenAI's current models, with no OpenAI key.
-   * - GPT-4o Mini, GPT-4.1, GPT-5 Mini
-     - OpenAI
-     - Older GPT models. Need the OpenAI API key (see :doc:`api-keys`).
 
 Every model on this list is checked with a real call before it is offered.
 
@@ -63,7 +60,11 @@ A model that its provider retires is marked *not offered for new bots*. Bots
 already on it keep their setting, so old studies' records stay as they were,
 but such a bot cannot reply until it is moved to a current model.
 
-Meta's Llama models are in this group: AWS is retiring every Llama model it
+The GPT models reached through OpenAI's own API (GPT-4o Mini, GPT-4.1, GPT-5
+Mini) are in this group, but they still answer: bots already on them keep
+working, through the OpenAI API key. New bots use GPT-6 on Bedrock instead.
+
+Meta's Llama models are also in this group, and do not answer: AWS is retiring every Llama model it
 hosts, with removal on 30 March 2027.
 
 To see which models answer right now, an administrator can run
@@ -73,7 +74,7 @@ offered model.
 Choosing a model
 ----------------
 
-- *Smaller models* (Claude Haiku, GPT-4o Mini) are faster and cheaper, and
+- *Smaller models* (Claude Haiku) are faster and cheaper, and
   usually enough for short, scripted conversations.
 - *Larger models* (Claude Opus) write more fluently and follow long prompts
   more closely, with longer waits and higher cost.

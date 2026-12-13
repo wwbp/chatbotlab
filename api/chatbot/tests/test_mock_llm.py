@@ -27,7 +27,7 @@ from chatbot.services.runchat import run_chat_round
 class TestMockModeration(TestCase):
     def setUp(self):
         Model.get_or_create_default_models()
-        self.model = Model.objects.filter(provider__name="OpenAI").first()
+        self.model = Model.objects.filter(provider__name="Bedrock").first()
         self.bot = Bot.objects.create(
             name=f"mod_bot_{uuid.uuid4().hex[:8]}",
             prompt="Test.",
@@ -82,7 +82,7 @@ class TestMockModeration(TestCase):
 @pytest.fixture
 def bot_and_conv(db):
     Model.get_or_create_default_models()
-    model = Model.objects.filter(provider__name="OpenAI").first()
+    model = Model.objects.filter(provider__name="Bedrock").first()
     bot = Bot.objects.create(
         name=f"rc_bot_{uuid.uuid4().hex[:8]}",
         prompt="You are a test assistant.",

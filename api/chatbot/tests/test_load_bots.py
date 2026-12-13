@@ -18,4 +18,4 @@ def test_load_bots_keeps_admin_edits(make_bot):
 def test_load_bots_creates_missing_bots():
     call_command("load_bots")
     bot = Bot.objects.get(name="Helpful Assistant")
-    assert bot.ai_model.model_id == "gpt-4o-mini"  # from config.json
+    assert bot.ai_model.model_id == "us.anthropic.claude-haiku-5-5"  # from config.json
