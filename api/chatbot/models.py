@@ -159,6 +159,16 @@ class Utterance(models.Model):
         help_text="Full moderation category→score map for the blocked message; null if the message was not blocked",
     )
 
+    # On a bot's utterance: the tools the model used for this reply, each as
+    # {"name", "arguments", "result", "is_error"}. The result is kept as it was
+    # at that moment (a web page changes; this does not). An empty list means
+    # no tool was used; null means the row predates this or is a participant's.
+    tool_calls = models.JSONField(
+        null=True,
+        blank=True,
+        help_text="Tools the model used for this reply, with what each returned; empty if none",
+    )
+
     class Meta:
         indexes = [
             # "Does this conversation have a bot reply?" from the index alone,

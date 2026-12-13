@@ -108,8 +108,10 @@ def test_utterance_export_has_analysis_columns(make_conversation):
         "text",
         "created_time",
         "moderation_category",
+        "tool_calls",
     ]
     record = dict(zip(header, row, strict=True))
+    assert record["tool_calls"] == ""  # a participant's message used no tool
     assert record["conversation_id"] == "R_abc123"
     assert record["condition"] == "treatment"
     assert record["text"] == 'Hé, "quoted", comma\nnewline'

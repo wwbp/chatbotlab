@@ -440,7 +440,14 @@ class UtteranceResource(FormulaSafeResource):
             "text",
             "created_time",
             "moderation_category",
+            "tool_calls",
         )
+
+    def dehydrate_tool_calls(self, utterance):
+        """JSON text, or empty: a list would export as Python's repr."""
+        if utterance.tool_calls is None:
+            return ""
+        return json.dumps(utterance.tool_calls)
 
 
 class KeystrokeResource(FormulaSafeResource):
@@ -993,6 +1000,7 @@ class UtteranceAdmin(DataExportMixin, ReadOnlyDataAdmin):
         "moderation_category",
         "moderation_scores",
         "survey_context_state",
+        "tool_calls",
     )
     # Grouped by conversation, oldest first, so a filtered list reads as a set
     # of transcripts rather than an interleaved feed.
@@ -1084,6 +1092,14 @@ class UtteranceAdmin(DataExportMixin, ReadOnlyDataAdmin):
                     "text",
                     "created_time",
                 ),
+            },
+        ),
+        (
+            "Tools the reply used",
+            {
+                "fields": ("tool_calls",),
+                "classes": ("collapse",),
+                "description": "What the model asked a tool for and exactly what came back, as it was at that moment. Empty when no tool was used.",
             },
         ),
         (

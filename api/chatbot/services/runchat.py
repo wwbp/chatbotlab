@@ -104,6 +104,7 @@ async def save_chat_to_db(
     compiled_prompt=None,
     moderation_category=None,
     moderation_scores=None,
+    tool_calls=None,
 ):
     """
     Save chat messages asynchronously to the Utterance table.
@@ -137,6 +138,7 @@ async def save_chat_to_db(
             compiled_prompt=compiled_prompt,
             moderation_category=moderation_category,
             moderation_scores=moderation_scores,
+            tool_calls=tool_calls,
         )
 
         logger.info(f"Successfully saved utterance for conversation {conversation_id}")
@@ -165,19 +167,59 @@ def reply_text(messages) -> str:
     return next((text for text in reversed(texts) if text), "")
 
 
-async def kani_reply(engine, system_prompt, chat_history, query, functions=None):
-    """Send one message through kani and return the reply text.
+# A tool result is saved in full up to this many characters, then cut.
+MAX_RESULT_CHARS = 20_000
 
-    run_chat_round's LLM call; check_models uses it too, so a model check
-    exercises exactly what a participant's message does.
+
+def tool_records(messages) -> list[dict]:
+    """What tools one model round used: each request with what came back.
+
+    Saved on the bot's utterance, so a reply can be traced to exactly what the
+    model was given at that moment.
     """
+    results = {m.tool_call_id: m for m in messages if m.role == ChatRole.FUNCTION}
+    records = []
+    for msg in messages:
+        for call in msg.tool_calls or []:
+            try:
+                arguments = call.function.kwargs
+            except ValueError:  # the model wrote arguments that are not JSON
+                arguments = call.function.arguments
+            answer = results.get(call.id)
+            text = (answer.text or "") if answer else ""
+            record = {
+                "name": call.function.name,
+                "arguments": arguments,
+                "result": text[:MAX_RESULT_CHARS],
+                # No answer at all counts as a failure.
+                "is_error": bool(answer.is_tool_call_error) if answer else True,
+            }
+            if len(text) > MAX_RESULT_CHARS:
+                record["result_truncated"] = True
+            records.append(record)
+    return records
+
+
+async def kani_round(engine, system_prompt, chat_history, query, functions=None):
+    """Send one message through kani: the reply text and the tools it used."""
     kani = Kani(
         engine,
         system_prompt=system_prompt,
         chat_history=chat_history,
         functions=functions,
     )
-    return reply_text([msg async for msg in kani.full_round(query=query)])
+    messages = [msg async for msg in kani.full_round(query=query)]
+    return reply_text(messages), tool_records(messages)
+
+
+async def kani_reply(engine, system_prompt, chat_history, query, functions=None):
+    """The reply text alone.
+
+    check_models uses this, so a model check exercises exactly what a
+    participant's message does.
+    """
+    text, _ = await kani_round(engine, system_prompt, chat_history, query, functions)
+    return text
 
 
 async def run_chat_round(bot_name, conversation_id, participant_id, message):
@@ -340,10 +382,10 @@ async def run_chat_round(bot_name, conversation_id, participant_id, message):
         # Redis, DB reads/writes, and all other infrastructure are still exercised.
         _delay = random.lognormvariate(math.log(_MOCK_LLM_P50_MS), 0.4) / 1000
         await asyncio.sleep(_delay)
-        response_text = _MOCK_LLM_REPLY
+        response_text, tools_used = _MOCK_LLM_REPLY, []
     else:
         engine = get_or_create_engine_from_model(bot.ai_model, engine_instances)
-        response_text = await kani_reply(
+        response_text, tools_used = await kani_round(
             engine, system_prompt, prompt.kani_history(), prompt.query
         )
 
@@ -384,6 +426,7 @@ async def run_chat_round(bot_name, conversation_id, participant_id, message):
         instruction_prompt=system_prompt,
         chat_history_used=chat_history_json,
         compiled_prompt=prompt.to_dict(),
+        tool_calls=tools_used,
     )
 
     return response_text, bot
