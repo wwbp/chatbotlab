@@ -10,7 +10,7 @@ from kani import Kani
 from kani.engines.anthropic import AnthropicEngine
 from kani.engines.openai import OpenAIEngine
 
-from chatbot.engines.bedrock_engine import BedrockEngine
+from chatbot.engines.stock import BedrockClaudeEngine
 from server.engine import initialize_engine
 
 
@@ -28,11 +28,11 @@ class TestEngines:
             m.setenv("AWS_SECRET_ACCESS_KEY", "test-secret")
             m.setenv("AWS_REGION", "us-east-1")
 
-            engine = initialize_engine("Bedrock", "meta.llama3-8b-instruct-v1:0")
-            assert isinstance(engine, BedrockEngine)
-            assert engine.model_id == "meta.llama3-8b-instruct-v1:0"
+            engine = initialize_engine("Bedrock", "us.anthropic.claude-sonnet-4-6")
+            assert isinstance(engine, BedrockClaudeEngine)
+            assert engine.model == "us.anthropic.claude-sonnet-4-6"
             assert engine.max_tokens == 1000
-            assert engine.temperature == 0.7
+            assert engine.hyperparams == {"temperature": 0.7}
 
     # Real API call tests (sample models only)
     @pytest.mark.integration
@@ -71,17 +71,7 @@ class TestEngines:
     @pytest.mark.asyncio
     async def test_bedrock_real_api(self):
         """Test Bedrock engine with real API call."""
-        aws_key = os.getenv("AWS_ACCESS_KEY_ID")
-        aws_secret = os.getenv("AWS_SECRET_ACCESS_KEY")
-        if not aws_key or not aws_secret:
-            pytest.skip("AWS credentials not set")
-
-        engine = BedrockEngine(
-            model_id="meta.llama3-8b-instruct-v1:0",
-            aws_access_key_id=aws_key,
-            aws_secret_access_key=aws_secret,
-            region_name=os.getenv("AWS_REGION", "us-east-1"),
-        )
+        engine = initialize_engine("Bedrock", "us.anthropic.claude-haiku-5-5")
         kani = Kani(engine, system_prompt=self.SYSTEM_PROMPT)
         response = await kani.chat_round_str(self.TEST_PROMPT)
 
@@ -109,7 +99,7 @@ class TestEngines:
         test_cases = [
             ("OpenAI", "gpt-4o-mini"),
             ("Anthropic", "claude-sonnet-4-20250514"),
-            ("Bedrock", "meta.llama3-8b-instruct-v1:0"),
+            ("Bedrock", "us.anthropic.claude-haiku-5-5"),
         ]
 
         for provider, model_id in test_cases:
