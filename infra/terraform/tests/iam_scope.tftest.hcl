@@ -198,8 +198,10 @@ run "test_database_is_private_and_encrypted" {
 # Resources: Anthropic foundation models in any region (a us. cross-region
 # profile routes to us-east-1/us-east-2/us-west-2 and IAM checks the model ARN
 # in the destination region) plus this account's us.anthropic.* inference
-# profiles in the stack's region. No bedrock:*, no "*" resource, no marketplace.
-run "instance_role_bedrock_is_converse_on_anthropic_only" {
+# profiles in the stack's region, plus each open-weight model the app offers,
+# by exact name, in the stack's region (they are called on demand, with no
+# cross-region profile). No bedrock:*, no "*" resource, no marketplace.
+run "instance_role_bedrock_is_invoke_on_named_models_only" {
   command = plan
 
   # The policy also names the data bucket; known at plan so the JSON is readable.
@@ -242,7 +244,10 @@ run "instance_role_bedrock_is_converse_on_anthropic_only" {
       ])) == toset([
       "arn:aws:bedrock:*::foundation-model/anthropic.*",
       "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.*",
+      "arn:aws:bedrock:us-east-1::foundation-model/openai.gpt-oss-120b-1:0",
+      "arn:aws:bedrock:us-east-1::foundation-model/mistral.mistral-large-3-675b-instruct",
+      "arn:aws:bedrock:us-east-1::foundation-model/qwen.qwen3-next-80b-a3b",
     ])
-    error_message = "Bedrock must be granted on Anthropic foundation models and this account's us.anthropic.* inference profiles only, never on \"*\"."
+    error_message = "Bedrock must be granted on Anthropic models, this account's us.anthropic.* inference profiles, and the named open-weight models only, never on \"*\"."
   }
 }

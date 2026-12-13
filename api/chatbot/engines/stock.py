@@ -1,19 +1,29 @@
-"""Claude on Bedrock through kani's own Anthropic engine.
+"""Bedrock models through kani's own engines.
 
-A route to a model is a client, not a new engine: the Anthropic SDK's Bedrock
-client signs each call with AWS credentials, and kani's engine does the rest
-(system prompt, tool calls, reasoning blocks).
+A route to a model is a client, not a new engine. Claude goes through kani's
+Anthropic engine with the Anthropic SDK's Bedrock client; open-weight models go
+through kani's OpenAI engine pointed at Bedrock's OpenAI-style endpoint. Both
+sign each call with AWS credentials, so no API key is involved, and kani does
+the rest (system prompt, tool calls, reasoning blocks).
 """
 
 import json
 import os
 
+import boto3
+import httpx
 from anthropic import AsyncAnthropicBedrock
+from botocore.auth import SigV4Auth
+from botocore.awsrequest import AWSRequest
 from kani.engines.anthropic import AnthropicEngine
 from kani.engines.anthropic.model_constants import CONTEXT_SIZES_BY_PREFIX
+from kani.engines.openai import OpenAIEngine
+from openai import AsyncOpenAI
 
 MAX_TOKENS = 1000
 TEMPERATURE = 0.7
+# The SDKs wait ten minutes by default; the web server gives up at two.
+TIMEOUT = 60.0
 
 # Models that reject temperature/top_p (the 5.5 models reject any non-default
 # value, so they are sent none). Every other model keeps its temperature, so
@@ -27,19 +37,30 @@ _NO_SAMPLING_PARAMS = (
     "claude-opus-5-5",
 )
 
+# The open-weight models the app serves, each checked with a real tool call,
+# and the context window kani may fill.
+# ponytail: 128k for all is a safe floor, not each model's real limit; it only
+# decides when old messages are dropped. Raise per model if long chats need it.
+OPEN_MODELS = {
+    "openai.gpt-oss-120b-1:0": 128_000,
+    "mistral.mistral-large-3-675b-instruct": 128_000,
+    "qwen.qwen3-next-80b-a3b": 128_000,
+}
 
-def _bare(model_id: str) -> str:
-    """ "us.anthropic.claude-…" → "claude-…", the name kani's tables know."""
-    return model_id.split("anthropic.")[-1]
+
+def _region() -> str:
+    return os.getenv("AWS_REGION", "us-east-1")
 
 
-class BedrockClaudeEngine(AnthropicEngine):
-    """kani's Anthropic engine, minus the one call Bedrock does not serve."""
+class _BedrockEngine:
+    """What both Bedrock engines add on top of kani's."""
 
     async def prompt_len(self, messages, functions=None, **kwargs) -> int:
-        # ponytail: Bedrock has no token-count call, so estimate at 3.2 characters
-        # per token (kani's own overestimate). It only decides when old messages
-        # are dropped; use Bedrock's CountTokens API if exact trimming matters.
+        # ponytail: no token-count call is made (Bedrock's Anthropic route has
+        # none, and these are not OpenAI's tokenizers), so estimate at 3.2
+        # characters per token, kani's own overestimate. It only decides when
+        # old messages are dropped; use Bedrock's CountTokens API if exact
+        # trimming matters.
         chars = sum(
             len(m.text or "")
             + len(json.dumps([tc.model_dump() for tc in m.tool_calls or []]))
@@ -60,16 +81,49 @@ class BedrockClaudeEngine(AnthropicEngine):
         return completion
 
 
+class BedrockClaudeEngine(_BedrockEngine, AnthropicEngine):
+    """kani's Anthropic engine on Bedrock."""
+
+
+class BedrockOpenAIEngine(_BedrockEngine, OpenAIEngine):
+    """kani's OpenAI engine on Bedrock's OpenAI-style endpoint."""
+
+
+class _SigV4(httpx.Auth):
+    """Signs each request with AWS credentials, as the AWS SDKs do."""
+
+    requires_request_body = True
+
+    def __init__(self, credentials, region):
+        self.credentials, self.region = credentials, region
+
+    def auth_flow(self, request):
+        # Sign only what cannot change on the way; the default chain's
+        # credentials refresh themselves, so read them per request.
+        signed = AWSRequest(
+            method=request.method,
+            url=str(request.url),
+            data=request.content,
+            headers={
+                "host": request.url.netloc.decode(),
+                "content-type": request.headers.get("content-type", "application/json"),
+            },
+        )
+        SigV4Auth(self.credentials, "bedrock", self.region).add_auth(signed)
+        request.headers.update(dict(signed.headers))
+        yield request
+
+
 def bedrock_claude_engine(model_id: str, **client_options) -> BedrockClaudeEngine:
-    """Build the engine for one Bedrock Claude model.
+    """The engine for one Bedrock Claude model.
 
     No credentials are passed: the client uses the default AWS chain, which is
     the instance role in production and the developer's own keys locally.
     """
-    bare = _bare(model_id)
-    client_options.setdefault("aws_region", os.getenv("AWS_REGION", "us-east-1"))
-    # The SDK waits ten minutes by default; the old boto3 client waited 60 s.
-    client_options.setdefault("timeout", 60.0)
+    # "us.anthropic.claude-…" → "claude-…", the name kani's tables know.
+    bare = model_id.split("anthropic.")[-1]
+    client_options.setdefault("aws_region", _region())
+    client_options.setdefault("timeout", TIMEOUT)
     sampling = (
         {} if bare.startswith(_NO_SAMPLING_PARAMS) else {"temperature": TEMPERATURE}
     )
@@ -81,4 +135,43 @@ def bedrock_claude_engine(model_id: str, **client_options) -> BedrockClaudeEngin
             size for prefix, size in CONTEXT_SIZES_BY_PREFIX if bare.startswith(prefix)
         ),
         **sampling,
+    )
+
+
+def bedrock_openai_engine(
+    model_id: str, *, region=None, credentials=None, transport=None
+) -> BedrockOpenAIEngine:
+    """The engine for one open-weight Bedrock model.
+
+    `credentials` and `transport` are for tests; by default the credentials
+    come from the default AWS chain, as for Claude.
+    """
+    region = region or _region()
+    client = AsyncOpenAI(
+        base_url=f"https://bedrock-runtime.{region}.amazonaws.com/openai/v1",
+        api_key="unused",  # the SDK insists on one; _SigV4 replaces the header
+        http_client=httpx.AsyncClient(
+            auth=_SigV4(credentials or boto3.Session().get_credentials(), region),
+            transport=transport,
+            timeout=TIMEOUT,
+        ),
+    )
+    return BedrockOpenAIEngine(
+        model=model_id,
+        client=client,
+        max_context_size=OPEN_MODELS[model_id],
+        api_type="chat_completions",
+        max_tokens=MAX_TOKENS,
+    )
+
+
+def bedrock_engine(model_id: str):
+    """The engine for any Bedrock model the app serves."""
+    if "anthropic." in model_id:
+        return bedrock_claude_engine(model_id)
+    if model_id in OPEN_MODELS:
+        return bedrock_openai_engine(model_id)
+    raise ValueError(
+        f"{model_id} is not a Bedrock model this app can serve. It serves Claude "
+        f"models and: {', '.join(sorted(OPEN_MODELS))}."
     )

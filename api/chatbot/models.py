@@ -249,6 +249,23 @@ CURATED_MODELS = {
             "display_name": "Claude Opus 5.5",
             "capabilities": _CLAUDE,
         },
+        # Open-weight models, hosted by AWS. Each must also be in
+        # engines/stock.py (OPEN_MODELS) and in the instance role (iam.tf).
+        {
+            "model_id": "openai.gpt-oss-120b-1:0",
+            "display_name": "GPT-OSS 120B (open weights)",
+            "capabilities": ["Chat", "Reasoning"],
+        },
+        {
+            "model_id": "mistral.mistral-large-3-675b-instruct",
+            "display_name": "Mistral Large 3 (open weights)",
+            "capabilities": ["Chat", "Reasoning"],
+        },
+        {
+            "model_id": "qwen.qwen3-next-80b-a3b",
+            "display_name": "Qwen3 Next 80B (open weights)",
+            "capabilities": ["Chat", "Reasoning"],
+        },
     ],
     "OpenAI": [
         {

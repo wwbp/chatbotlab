@@ -4,7 +4,7 @@ import os
 from kani.engines.anthropic import AnthropicEngine
 from kani.engines.openai import OpenAIEngine
 
-from chatbot.engines.stock import bedrock_claude_engine
+from chatbot.engines.stock import bedrock_engine
 
 # Get logger for this module
 logger = logging.getLogger(__name__)
@@ -27,7 +27,7 @@ def initialize_engine(model_type, model_id, csv_name=""):
     if model_type == "Bedrock":
         # No keys passed: the default AWS chain (the instance role in
         # production, the developer's own keys locally).
-        return bedrock_claude_engine(model_id)
+        return bedrock_engine(model_id)
 
     raise ValueError(f"Unsupported model type: {model_type}")
 
