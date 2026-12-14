@@ -19,7 +19,7 @@ from .post_processing import (
     human_like_chunks,
 )
 from .prompt import compile_prompt
-from .runchat import engine_instances, save_chat_to_db
+from .runchat import engine_instances, reply_text, save_chat_to_db, tool_records
 from .survey import context_for_prompt
 
 logger = logging.getLogger(__name__)
@@ -139,14 +139,9 @@ async def run_followup_chat_round(
     # Run Kani - ai_model is now required
     engine = get_or_create_engine_from_model(bot.ai_model, engine_instances)
     kani = Kani(engine, system_prompt=system_prompt, chat_history=prompt.kani_history())
-    response_text = ""
-
     # Kani appends the query to its history itself, so it is not in prompt.history.
-    async for msg in kani.full_round(query=prompt.query):
-        if hasattr(msg, "text") and isinstance(msg.text, str):
-            response_text += msg.text + " "
-
-    response_text = response_text.strip()
+    messages = [msg async for msg in kani.full_round(query=prompt.query)]
+    response_text = reply_text(messages)
 
     chat_history_json = prompt.history_json()
 
@@ -165,6 +160,7 @@ async def run_followup_chat_round(
         instruction_prompt=system_prompt,
         chat_history_used=chat_history_json,
         compiled_prompt=prompt.to_dict(),
+        tool_calls=tool_records(messages),
     )
 
     return response_text

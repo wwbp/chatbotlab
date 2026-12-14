@@ -26,11 +26,17 @@
 #   EB silently tries to create a launch configuration and fails on new accounts.
 # -----------------------------------------------------------------------------
 
-# I look up the latest Docker platform version automatically so I never need
-# to hardcode a version string that becomes stale after an AWS platform update.
+# The newest Docker platform, used when no version is named
+# (var.eb_solution_stack_name): the on-demand test stack always starts fresh.
+# Production names its version, so a plan made for some other change never
+# also restarts the app servers on a new platform.
 data "aws_elastic_beanstalk_solution_stack" "docker_al2023" {
   most_recent = true
   name_regex  = "^64bit Amazon Linux 2023 .* running Docker$"
+}
+
+locals {
+  eb_solution_stack_name = var.eb_solution_stack_name != "" ? var.eb_solution_stack_name : data.aws_elastic_beanstalk_solution_stack.docker_al2023.name
 }
 
 # -----------------------------------------------------------------------------
@@ -49,7 +55,7 @@ resource "aws_elastic_beanstalk_application" "chatbot_api" {
 resource "aws_elastic_beanstalk_environment" "chatbot_api" {
   name                = "${local.name_prefix}-env"
   application         = aws_elastic_beanstalk_application.chatbot_api.name
-  solution_stack_name = data.aws_elastic_beanstalk_solution_stack.docker_al2023.name
+  solution_stack_name = local.eb_solution_stack_name
   tier                = "WebServer"
 
   # ----- VPC placement -------------------------------------------------------

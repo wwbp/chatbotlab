@@ -7,7 +7,7 @@ import random
 from asgiref.sync import sync_to_async
 from django.core.cache import cache
 from django.db import close_old_connections
-from kani import Kani
+from kani import ChatRole, Kani
 
 from server.engine import get_or_create_engine_from_model
 
@@ -16,6 +16,7 @@ from .db import db_retry
 from .moderation import moderate_message
 from .prompt import compile_prompt, generate_system_prompt  # noqa: F401
 from .survey import context_for_prompt
+from .web_search import search_tools
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +105,7 @@ async def save_chat_to_db(
     compiled_prompt=None,
     moderation_category=None,
     moderation_scores=None,
+    tool_calls=None,
 ):
     """
     Save chat messages asynchronously to the Utterance table.
@@ -137,6 +139,7 @@ async def save_chat_to_db(
             compiled_prompt=compiled_prompt,
             moderation_category=moderation_category,
             moderation_scores=moderation_scores,
+            tool_calls=tool_calls,
         )
 
         logger.info(f"Successfully saved utterance for conversation {conversation_id}")
@@ -150,18 +153,87 @@ async def save_chat_to_db(
         traceback.print_exc()
 
 
-async def kani_reply(engine, system_prompt, chat_history, query):
-    """Send one message through kani and return the reply text.
+def reply_text(messages) -> str:
+    """The participant's reply from one model round: the model's last text.
 
-    run_chat_round's LLM call; check_models uses it too, so a model check
-    exercises exactly what a participant's message does.
+    A round with a tool yields the model's request, the tool's raw result and
+    the model's final answer. Only the answer is the reply; a tool result is
+    never part of it.
     """
-    kani = Kani(engine, system_prompt=system_prompt, chat_history=chat_history)
-    response_text = ""
-    async for msg in kani.full_round(query=query):
-        if hasattr(msg, "text") and isinstance(msg.text, str):
-            response_text += msg.text + " "
-    return response_text.strip()
+    texts = [
+        msg.text.strip()
+        for msg in messages
+        if msg.role != ChatRole.FUNCTION and isinstance(msg.text, str)
+    ]
+    return next((text for text in reversed(texts) if text), "")
+
+
+# A tool result is saved in full up to this many characters, then cut.
+MAX_RESULT_CHARS = 20_000
+
+
+def tool_records(messages) -> list[dict]:
+    """What tools one model round used: each request with what came back.
+
+    Saved on the bot's utterance, so a reply can be traced to exactly what the
+    model was given at that moment.
+    """
+    results = {m.tool_call_id: m for m in messages if m.role == ChatRole.FUNCTION}
+    records = []
+    for msg in messages:
+        for call in msg.tool_calls or []:
+            try:
+                arguments = call.function.kwargs
+            except ValueError:  # the model wrote arguments that are not JSON
+                arguments = call.function.arguments
+            answer = results.get(call.id)
+            text = (answer.text or "") if answer else ""
+            record = {
+                "name": call.function.name,
+                "arguments": arguments,
+                "result": text[:MAX_RESULT_CHARS],
+                # No answer at all counts as a failure.
+                "is_error": bool(answer.is_tool_call_error) if answer else True,
+            }
+            if len(text) > MAX_RESULT_CHARS:
+                record["result_truncated"] = True
+            records.append(record)
+    return records
+
+
+async def kani_round(
+    engine, system_prompt, chat_history, query, functions=None, max_tool_rounds=None
+):
+    """Send one message through kani: the reply text and the tools it used.
+
+    `max_tool_rounds` bounds how many times the model may be answered with
+    tool results. After that kani turns tools off for one last call, so a model
+    that keeps asking cannot run up calls without end.
+    """
+    kani = Kani(
+        engine,
+        system_prompt=system_prompt,
+        chat_history=chat_history,
+        functions=functions,
+    )
+    rounds = {"max_function_rounds": max_tool_rounds} if functions else {}
+    messages = [msg async for msg in kani.full_round(query=query, **rounds)]
+    text = reply_text(messages)
+    if functions and not text:
+        # The model used its tool rounds and still gave no answer. Fail like
+        # any other engine error rather than save an empty reply.
+        raise RuntimeError("model returned no text")
+    return text, tool_records(messages)
+
+
+async def kani_reply(engine, system_prompt, chat_history, query, functions=None):
+    """The reply text alone.
+
+    check_models uses this, so a model check exercises exactly what a
+    participant's message does.
+    """
+    text, _ = await kani_round(engine, system_prompt, chat_history, query, functions)
+    return text
 
 
 async def run_chat_round(bot_name, conversation_id, participant_id, message):
@@ -311,6 +383,9 @@ async def run_chat_round(bot_name, conversation_id, participant_id, message):
     # The history Kani is constructed with; the new message goes in as `query`.
     chat_history_json = prompt.history_json()
 
+    # The tools this reply may use.
+    tools = search_tools(bot, conversation)
+
     # Release the DB connection before the long LLM/mock call.
     # Django 5.2 + asgiref ThreadSensitiveContext gives each request its own
     # dedicated thread, which holds a MySQL connection for the full request
@@ -324,11 +399,16 @@ async def run_chat_round(bot_name, conversation_id, participant_id, message):
         # Redis, DB reads/writes, and all other infrastructure are still exercised.
         _delay = random.lognormvariate(math.log(_MOCK_LLM_P50_MS), 0.4) / 1000
         await asyncio.sleep(_delay)
-        response_text = _MOCK_LLM_REPLY
+        response_text, tools_used = _MOCK_LLM_REPLY, []
     else:
         engine = get_or_create_engine_from_model(bot.ai_model, engine_instances)
-        response_text = await kani_reply(
-            engine, system_prompt, prompt.kani_history(), prompt.query
+        response_text, tools_used = await kani_round(
+            engine,
+            system_prompt,
+            prompt.kani_history(),
+            prompt.query,
+            tools,
+            max_tool_rounds=bot.web_search_max_per_reply,
         )
 
         # Debug logging for Bedrock engine
@@ -368,6 +448,7 @@ async def run_chat_round(bot_name, conversation_id, participant_id, message):
         instruction_prompt=system_prompt,
         chat_history_used=chat_history_json,
         compiled_prompt=prompt.to_dict(),
+        tool_calls=tools_used,
     )
 
     return response_text, bot

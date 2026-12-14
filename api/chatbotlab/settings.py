@@ -185,6 +185,11 @@ ASGI_APPLICATION = "chatbotlab.asgi.application"
 
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 
+# The one search backend bots may use, as a dotted path to a class with an
+# async search(query, *, sites, num_results) method (services/web_search.py).
+# Empty: no bot can search, whatever its settings say.
+WEB_SEARCH_BACKEND = os.getenv("WEB_SEARCH_BACKEND", "")
+
 # Shared secret the survey tool sends as the X-Survey-Token header when
 # POSTing participant answers to /api/survey_response/. Unset means the
 # endpoint rejects every request (fail closed).

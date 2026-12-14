@@ -53,6 +53,7 @@ from .models import (
     SurveyResponse,
     Utterance,
 )
+from .services import web_search
 from .services.avatar import generate_avatar
 from .services.s3_helper import delete, get_presigned_url, upload
 from .staff_auth import send_set_password_email
@@ -156,6 +157,15 @@ class BotAdminForm(forms.ModelForm):
             raise ValidationError(
                 {
                     "ai_model": "A model must be selected. Bots cannot function without a model.",
+                },
+            )
+
+        if cleaned_data.get("web_search") == "listed_sites" and not web_search.sites_of(
+            Bot(web_search_sites=cleaned_data.get("web_search_sites"))
+        ):
+            raise ValidationError(
+                {
+                    "web_search_sites": "List at least one site, or choose another web search setting.",
                 },
             )
 
@@ -440,7 +450,14 @@ class UtteranceResource(FormulaSafeResource):
             "text",
             "created_time",
             "moderation_category",
+            "tool_calls",
         )
+
+    def dehydrate_tool_calls(self, utterance):
+        """JSON text, or empty: a list would export as Python's repr."""
+        if utterance.tool_calls is None:
+            return ""
+        return json.dumps(utterance.tool_calls)
 
 
 class KeystrokeResource(FormulaSafeResource):
@@ -993,10 +1010,13 @@ class UtteranceAdmin(DataExportMixin, ReadOnlyDataAdmin):
         "moderation_category",
         "moderation_scores",
         "survey_context_state",
+        "tool_calls",
     )
     # Grouped by conversation, oldest first, so a filtered list reads as a set
-    # of transcripts rather than an interleaved feed.
-    ordering = ("conversation", "created_time")
+    # of transcripts rather than an interleaved feed. The primary key is named
+    # last, ascending: left out, the admin adds it descending, and an order
+    # that runs both ways cannot be read from an index.
+    ordering = ("conversation", "created_time", "pk")
     list_per_page = 100
 
     def get_queryset(self, request):
@@ -1087,6 +1107,14 @@ class UtteranceAdmin(DataExportMixin, ReadOnlyDataAdmin):
             },
         ),
         (
+            "Tools the reply used",
+            {
+                "fields": ("tool_calls",),
+                "classes": ("collapse",),
+                "description": "What the model asked a tool for and exactly what came back, as it was at that moment. Empty when no tool was used.",
+            },
+        ),
+        (
             "Prompt sent to the LLM",
             {
                 "fields": (
@@ -1122,6 +1150,18 @@ class UtteranceAdmin(DataExportMixin, ReadOnlyDataAdmin):
             },
         ),
     )
+
+
+WEB_SEARCH_NOTE = (
+    "Let the bot look things up before it answers. Every search is saved with "
+    "the bot's reply (the query and the results as they were), and each query "
+    "is checked by moderation before it is sent. Participants see only the "
+    "bot's answer."
+)
+WEB_SEARCH_NOT_SET_UP = (
+    "Web search is not set up on this server, so these settings have no effect "
+    "yet. Ask a maintainer to set it up."
+)
 
 
 @admin.register(Bot)
@@ -1256,6 +1296,20 @@ class BotAdmin(FormulaSafeExportMixin, HistoryAdmin):
             },
         ),
         (
+            "Web Search",
+            {
+                "classes": ("collapse",),
+                "fields": (
+                    "web_search",
+                    "web_search_sites",
+                    "web_search_results",
+                    "web_search_max_per_reply",
+                    "web_search_max_per_conversation",
+                ),
+                "description": WEB_SEARCH_NOTE,
+            },
+        ),
+        (
             "Survey Context",
             {
                 "fields": (
@@ -1336,6 +1390,13 @@ class BotAdmin(FormulaSafeExportMixin, HistoryAdmin):
     def get_fieldsets(self, request, obj=None):
         """On a bot with conversations, say why it can't be deleted or renamed."""
         fieldsets = super().get_fieldsets(request, obj)
+        if not web_search.is_set_up():
+            fieldsets = tuple(
+                (title, {**options, "description": WEB_SEARCH_NOT_SET_UP})
+                if title == "Web Search"
+                else (title, options)
+                for title, options in fieldsets
+            )
         n = self._conversation_count(request, obj) if obj else 0
         if not n:
             return fieldsets
