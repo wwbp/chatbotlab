@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 
 from asgiref.sync import sync_to_async
 from django.conf import settings
+from django.db.models import F
 from django.utils import timezone
 from django.utils.module_loading import import_string
 from kani import AIFunction
@@ -81,30 +82,48 @@ def format_results(results) -> str:
     return "\n".join(lines)
 
 
-def search_tools(bot, searches_so_far: int = 0) -> list[AIFunction]:
+LIMIT_REACHED = "Search limit reached. Answer with what you have."
+
+
+def _reserve(conversation, limit: int) -> bool:
+    """Take one of the conversation's searches, if any is left.
+
+    One conditional UPDATE, so two requests arriving together cannot both take
+    the last one.
+    """
+    return bool(
+        type(conversation)
+        .objects.filter(pk=conversation.pk, web_searches__lt=limit)
+        .update(web_searches=F("web_searches") + 1)
+    )
+
+
+def search_tools(bot, conversation=None) -> list[AIFunction]:
     """The tools to offer the model for one reply: the search tool, or none.
 
-    `searches_so_far` is how many searches this conversation has already made.
+    With a conversation, its limit applies as well as the per-reply one.
     """
     if bot.web_search == "off" or not is_set_up():
         return []
     sites = sites_of(bot) if bot.web_search == "listed_sites" else []
     if bot.web_search == "listed_sites" and not sites:
         return []
-    allowed = min(
-        bot.web_search_max_per_reply,
-        bot.web_search_max_per_conversation - searches_so_far,
-    )
-    if allowed <= 0:
+    per_conversation = bot.web_search_max_per_conversation
+    if conversation is not None and conversation.web_searches >= per_conversation:
         return []
     backend = import_string(settings.WEB_SEARCH_BACKEND)()
     made = 0
 
     async def web_search(query: str):
         nonlocal made
-        if made >= allowed:
-            return "Search limit reached. Answer with what you have."
+        if made >= bot.web_search_max_per_reply:
+            return LIMIT_REACHED
         made += 1
+        # Counted when the search is made, not when the reply began.
+        if conversation is not None and not await sync_to_async(_reserve)(
+            conversation, per_conversation
+        ):
+            return LIMIT_REACHED
         # The query is built from what the participant said, so it gets the
         # same check as their message, with this bot's thresholds.
         verdict = await sync_to_async(moderate_message, thread_sensitive=False)(

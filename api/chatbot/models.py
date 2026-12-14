@@ -78,6 +78,10 @@ class Conversation(models.Model):
     )  # Survey metadata (can be long)
     started_time = models.DateTimeField(auto_now_add=True)  # Start time
 
+    # How many web searches this conversation has made, counted at the moment
+    # of each search (services/web_search.py) to hold the bot's limit.
+    web_searches = models.PositiveIntegerField(default=0)
+
     # Track which persona was randomly selected for this conversation
     selected_persona = models.ForeignKey(
         Persona,

@@ -14,6 +14,8 @@ Coverage:
   - what the model is given: the date of the search and each result's title,
     address, date and text
   - limits: results per search, searches per reply, searches per conversation
+    (counted in the database at the moment of each search, so parallel
+    requests cannot beat it), and model calls per reply
   - the query is moderated like a participant's message; a blocked query is
     never sent to the backend
   - a backend that fails or hangs gives the model a plain "failed", not a crash
@@ -87,8 +89,8 @@ def _bot(**settings):
     return Bot(name="b", prompt="p", **{"web_search": "open_web", **settings})
 
 
-async def _search(bot, query="crab legs", used=0):
-    (tool,) = search_tools(bot, searches_so_far=used)
+async def _search(bot, query="crab legs"):
+    (tool,) = search_tools(bot)
     return await tool(query=query)
 
 
@@ -171,23 +173,36 @@ async def test_searches_per_reply_are_limited():
     assert "limit" in third.lower()
 
 
-def test_searches_per_conversation_are_limited():
-    bot = _bot(web_search_max_per_conversation=3)
-
-    assert len(search_tools(bot, searches_so_far=2)) == 1
-    assert search_tools(bot, searches_so_far=3) == []
-
-
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
-async def test_the_last_searches_of_a_conversation_are_counted_within_a_reply():
+async def test_searches_per_conversation_are_limited(make_conversation):
     bot = _bot(web_search_max_per_reply=5, web_search_max_per_conversation=3)
-    (tool,) = search_tools(bot, searches_so_far=2)
+    conversation = await sync_to_async(make_conversation)(web_searches=2)
 
+    (tool,) = search_tools(bot, conversation)
     await tool(query="one")
     second = await tool(query="two")
 
     assert len(FakeBackend.calls) == 1
     assert "limit" in second.lower()
+    await sync_to_async(conversation.refresh_from_db)()
+    assert conversation.web_searches == 3
+    assert search_tools(bot, conversation) == []  # used up: no tool next time
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_parallel_requests_cannot_beat_the_conversation_limit(make_conversation):
+    """Two requests that both saw "one search left" still get one between them."""
+    bot = _bot(web_search_max_per_conversation=1)
+    conversation = await sync_to_async(make_conversation)()
+    (first,) = search_tools(bot, conversation)
+    (second,) = search_tools(bot, conversation)  # built from the same stale count
+
+    answers = await asyncio.gather(first(query="a"), second(query="b"))
+
+    assert len(FakeBackend.calls) == 1
+    assert sum("limit" in a.lower() for a in answers) == 1
 
 
 # ── Safety ───────────────────────────────────────────────────────────────────
@@ -333,6 +348,62 @@ async def test_the_conversation_limit_counts_earlier_replies(
 
     assert len(FakeBackend.calls) == 1
     assert second.offered == [[]]  # the limit is used up: no tool this time
+
+
+class AlwaysSearchingEngine(SearchingEngine):
+    """Asks to search every time it is offered the tool."""
+
+    silent = False  # True: has nothing to say even when the tool is taken away
+
+    async def predict(self, messages, functions=None, **kwargs):
+        self.calls += 1
+        if functions:
+            call = ToolCall.from_function_call(
+                FunctionCall.with_args("web_search", query=f"again {self.calls}")
+            )
+            return Completion(ChatMessage.assistant(None, tool_calls=[call]))
+        return Completion(
+            ChatMessage.assistant("" if self.silent else "Crabs have ten legs.")
+        )
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_model_that_keeps_asking_is_stopped(make_bot, make_conversation):
+    """The limit bounds calls to the model too, not only searches: after the
+    allowed rounds the tool is taken away and the model must answer."""
+    bot = await sync_to_async(make_bot)(
+        web_search="open_web", web_search_max_per_reply=2
+    )
+    conversation = await sync_to_async(make_conversation)(bot=bot)
+    engine = AlwaysSearchingEngine()
+
+    reply = await _chat(bot, conversation, engine)
+
+    assert reply == "Crabs have ten legs."
+    assert len(FakeBackend.calls) == 2
+    assert engine.calls == 3  # two searching rounds, then one without the tool
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_no_answer_after_searching_is_an_error_not_an_empty_reply(
+    make_bot, make_conversation
+):
+    bot = await sync_to_async(make_bot)(web_search="open_web")
+    conversation = await sync_to_async(make_conversation)(bot=bot)
+    engine = AlwaysSearchingEngine()
+    engine.silent = True
+
+    with pytest.raises(RuntimeError, match="no text"):
+        await _chat(bot, conversation, engine)
+
+    saved = await sync_to_async(
+        Utterance.objects.filter(
+            conversation=conversation, speaker_id="assistant"
+        ).count
+    )()
+    assert saved == 0
 
 
 # ── The researcher's side ────────────────────────────────────────────────────
