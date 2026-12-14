@@ -16,6 +16,7 @@ from .db import db_retry
 from .moderation import moderate_message
 from .prompt import compile_prompt, generate_system_prompt  # noqa: F401
 from .survey import context_for_prompt
+from .web_search import TOOL_NAME, search_tools
 
 logger = logging.getLogger(__name__)
 
@@ -222,6 +223,19 @@ async def kani_reply(engine, system_prompt, chat_history, query, functions=None)
     return text
 
 
+async def _searches_so_far(conversation) -> int:
+    """How many web searches this conversation's replies have already made."""
+    rounds = await _db_call(
+        list,
+        Utterance.objects.filter(
+            conversation=conversation, tool_calls__isnull=False
+        ).values_list("tool_calls", flat=True),
+    )
+    return sum(
+        1 for calls in rounds for call in calls or [] if call.get("name") == TOOL_NAME
+    )
+
+
 async def run_chat_round(bot_name, conversation_id, participant_id, message):
     """
     Handles one full round of chat interaction: user -> bot response.
@@ -369,6 +383,14 @@ async def run_chat_round(bot_name, conversation_id, participant_id, message):
     # The history Kani is constructed with; the new message goes in as `query`.
     chat_history_json = prompt.history_json()
 
+    # The tools this reply may use. Counting the conversation's earlier
+    # searches is a read, so it happens before the connection is released.
+    tools = (
+        search_tools(bot, await _searches_so_far(conversation))
+        if bot.web_search != "off"
+        else []
+    )
+
     # Release the DB connection before the long LLM/mock call.
     # Django 5.2 + asgiref ThreadSensitiveContext gives each request its own
     # dedicated thread, which holds a MySQL connection for the full request
@@ -386,7 +408,7 @@ async def run_chat_round(bot_name, conversation_id, participant_id, message):
     else:
         engine = get_or_create_engine_from_model(bot.ai_model, engine_instances)
         response_text, tools_used = await kani_round(
-            engine, system_prompt, prompt.kani_history(), prompt.query
+            engine, system_prompt, prompt.kani_history(), prompt.query, tools
         )
 
         # Debug logging for Bedrock engine

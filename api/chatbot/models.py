@@ -5,6 +5,7 @@ from datetime import timedelta
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.exceptions import FieldDoesNotExist, ValidationError
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.utils import timezone
 from simple_history.models import HistoricalRecords
@@ -569,6 +570,39 @@ class Bot(models.Model):
     max_transcript_length = models.IntegerField(
         default=-1,
         help_text="Maximum number of messages to include in chat history. 0 = no chat history (only current message), 1+ = include that many most recent messages, negative = unlimited history.",
+    )
+
+    # Web search: what this bot may look up. The server must also have a search
+    # backend (settings.WEB_SEARCH_BACKEND); see services/web_search.py.
+    web_search = models.CharField(
+        max_length=20,
+        choices=[
+            ("off", "Off"),
+            ("open_web", "The open web"),
+            ("listed_sites", "Only the sites listed below"),
+        ],
+        default="off",
+        help_text="Whether the bot may search the web to answer. On the open web, two participants asking the same thing can get different sources; listed sites keep that under your control.",
+    )
+    web_search_sites = models.TextField(
+        blank=True,
+        default="",
+        help_text="Used with 'Only the sites listed below'. One site per line, for example cdc.gov",
+    )
+    web_search_results = models.PositiveSmallIntegerField(
+        default=5,
+        validators=[MinValueValidator(1), MaxValueValidator(10)],
+        help_text="How many results the bot is given for each search (1 to 10).",
+    )
+    web_search_max_per_reply = models.PositiveSmallIntegerField(
+        default=2,
+        validators=[MinValueValidator(1), MaxValueValidator(5)],
+        help_text="The most searches the bot may make for one reply (1 to 5). Each search makes the reply slower.",
+    )
+    web_search_max_per_conversation = models.PositiveSmallIntegerField(
+        default=20,
+        validators=[MinValueValidator(1)],
+        help_text="The most searches in one conversation. After that the bot answers without searching.",
     )
 
     # Moderation settings - individual fields for each category

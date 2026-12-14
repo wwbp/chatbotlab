@@ -44,3 +44,4 @@ REDIS_URL
 SECRET_KEY                     unset: a secret; read from Secrets Manager (APP_SECRET_ID), never an EB setting
 SITE_URL
 SURVEY_INGEST_TOKEN            unset: a secret; read from Secrets Manager (APP_SECRET_ID), never an EB setting
+WEB_SEARCH_BACKEND             unset: no search provider is chosen yet, so no bot can search
