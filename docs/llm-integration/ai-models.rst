@@ -36,6 +36,10 @@ Models offered for new bots
    * - GPT-6.3 Astra, GPT-6.2 Sol
      - Amazon Bedrock
      - OpenAI's current models, with no OpenAI key.
+   * - Amazon Ergo 1.0
+     - Amazon Bedrock
+     - Amazon's own model. AWS describes it as built for software engineering
+       work, so try it on your prompt before choosing it for a conversation.
 
 Every model on this list is checked with a real call before it is offered.
 
