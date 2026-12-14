@@ -1013,8 +1013,10 @@ class UtteranceAdmin(DataExportMixin, ReadOnlyDataAdmin):
         "tool_calls",
     )
     # Grouped by conversation, oldest first, so a filtered list reads as a set
-    # of transcripts rather than an interleaved feed.
-    ordering = ("conversation", "created_time")
+    # of transcripts rather than an interleaved feed. The primary key is named
+    # last, ascending: left out, the admin adds it descending, and an order
+    # that runs both ways cannot be read from an index.
+    ordering = ("conversation", "created_time", "pk")
     list_per_page = 100
 
     def get_queryset(self, request):
