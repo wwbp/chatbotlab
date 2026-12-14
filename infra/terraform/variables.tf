@@ -275,3 +275,14 @@ variable "migration_freeze_time" {
     error_message = "With migration_window, migration_freeze_time must be an RFC 3339 time (2026-12-01T10:00:00Z): when the old app went offline."
   }
 }
+
+variable "eb_solution_stack_name" {
+  description = "The exact Elastic Beanstalk platform to run, e.g. \"64bit Amazon Linux 2023 v4.15.1 running Docker\". Empty means the newest Docker platform at plan time. Production names one, so the platform changes only when this value does."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.eb_solution_stack_name == "" || can(regex("^64bit Amazon Linux 2023 v[0-9]+\\.[0-9]+\\.[0-9]+ running Docker$", var.eb_solution_stack_name))
+    error_message = "eb_solution_stack_name must be empty or an exact platform name such as \"64bit Amazon Linux 2023 v4.15.1 running Docker\"."
+  }
+}
