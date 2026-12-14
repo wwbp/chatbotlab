@@ -124,6 +124,8 @@ resource "aws_iam_role_policy" "eb_instance_application_access" {
           "arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:inference-profile/us.openai.gpt-6.3-astra",
           "arn:aws:bedrock:*::foundation-model/openai.gpt-6.2-sol",
           "arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:inference-profile/us.openai.gpt-6.2-sol",
+          "arn:aws:bedrock:*::foundation-model/amazon.ergo-1.0",
+          "arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:inference-profile/us.amazon.ergo-1.0",
           "arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:project/default",
         ]
       },

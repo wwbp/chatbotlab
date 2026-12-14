@@ -253,6 +253,8 @@ run "instance_role_bedrock_is_invoke_on_named_models_only" {
       "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.openai.gpt-6.3-astra",
       "arn:aws:bedrock:*::foundation-model/openai.gpt-6.2-sol",
       "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.openai.gpt-6.2-sol",
+      "arn:aws:bedrock:*::foundation-model/amazon.ergo-1.0",
+      "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.amazon.ergo-1.0",
       "arn:aws:bedrock:us-east-1:123456789012:project/default",
     ])
     error_message = "Bedrock must be granted on Anthropic models, this account's us.anthropic.* inference profiles, and the named open-weight and GPT models only, never on \"*\"."

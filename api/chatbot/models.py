@@ -300,6 +300,12 @@ CURATED_MODELS = {
             "display_name": "GPT-6.2 Sol",
             "capabilities": ["Chat", "Reasoning", "Code", "Analysis"],
         },
+        # Amazon's own model, built for software engineering work.
+        {
+            "model_id": "us.amazon.ergo-1.0",
+            "display_name": "Amazon Ergo 1.0",
+            "capabilities": ["Chat", "Reasoning", "Code"],
+        },
     ],
 }
 

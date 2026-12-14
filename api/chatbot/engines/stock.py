@@ -62,6 +62,8 @@ OPENAI_STYLE_MODELS = {
     "openai.gpt-oss-120b-1:0": _CHAT,
     "mistral.mistral-large-3-675b-instruct": _CHAT,
     "qwen.qwen3-next-80b-a3b": _CHAT,
+    # Amazon's own
+    "us.amazon.ergo-1.0": _CHAT,
     # OpenAI's own
     "us.openai.gpt-6.3-astra": _RESPONSES,
     "us.openai.gpt-6.2-sol": _RESPONSES,
