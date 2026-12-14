@@ -182,6 +182,14 @@ class Utterance(models.Model):
             models.Index(
                 fields=["conversation", "speaker_id"], name="utterance_conv_speaker"
             ),
+            # The admin's Utterances list: its first page (grouped by
+            # conversation, oldest first) and its date drill-down. Without
+            # these, each is a scan or a sort of the whole table, and the rows
+            # are large.
+            models.Index(
+                fields=["conversation", "created_time"], name="utterance_conv_created"
+            ),
+            models.Index(fields=["created_time"], name="utterance_created"),
         ]
 
     def __str__(self):
