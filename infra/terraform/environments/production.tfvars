@@ -45,3 +45,9 @@ migration_freeze_time     = "2026-12-08T21:00:27Z"
 # The SSH tunnel server for the "Database access" admin page
 # (docs/deployment/technical-reference.rst, "Database access with a SQL tool").
 database_bastion_enabled = true
+
+# The Elastic Beanstalk platform, named exactly so it changes only through a
+# pull request. To take a platform update: change this line, plan, apply.
+# The newest version is listed by:
+#   aws elasticbeanstalk list-available-solution-stacks --query "SolutionStacks[?contains(@, 'Amazon Linux 2023') && contains(@, 'running Docker')] | [0]"
+eb_solution_stack_name = "64bit Amazon Linux 2023 v4.15.1 running Docker"

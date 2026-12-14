@@ -89,7 +89,7 @@ output "redis_url" {
 
 output "eb_solution_stack" {
   description = "The exact Docker platform version EB is running. Useful to know if you need to check for platform updates."
-  value       = data.aws_elastic_beanstalk_solution_stack.docker_al2023.name
+  value       = local.eb_solution_stack_name
 }
 
 output "cloudfront_domain_name" {
