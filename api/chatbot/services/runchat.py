@@ -16,6 +16,7 @@ from .db import db_retry
 from .moderation import moderate_message
 from .prompt import compile_prompt, generate_system_prompt  # noqa: F401
 from .survey import context_for_prompt
+from .web_search import search_tools
 
 logger = logging.getLogger(__name__)
 
@@ -200,16 +201,29 @@ def tool_records(messages) -> list[dict]:
     return records
 
 
-async def kani_round(engine, system_prompt, chat_history, query, functions=None):
-    """Send one message through kani: the reply text and the tools it used."""
+async def kani_round(
+    engine, system_prompt, chat_history, query, functions=None, max_tool_rounds=None
+):
+    """Send one message through kani: the reply text and the tools it used.
+
+    `max_tool_rounds` bounds how many times the model may be answered with
+    tool results. After that kani turns tools off for one last call, so a model
+    that keeps asking cannot run up calls without end.
+    """
     kani = Kani(
         engine,
         system_prompt=system_prompt,
         chat_history=chat_history,
         functions=functions,
     )
-    messages = [msg async for msg in kani.full_round(query=query)]
-    return reply_text(messages), tool_records(messages)
+    rounds = {"max_function_rounds": max_tool_rounds} if functions else {}
+    messages = [msg async for msg in kani.full_round(query=query, **rounds)]
+    text = reply_text(messages)
+    if functions and not text:
+        # The model used its tool rounds and still gave no answer. Fail like
+        # any other engine error rather than save an empty reply.
+        raise RuntimeError("model returned no text")
+    return text, tool_records(messages)
 
 
 async def kani_reply(engine, system_prompt, chat_history, query, functions=None):
@@ -369,6 +383,9 @@ async def run_chat_round(bot_name, conversation_id, participant_id, message):
     # The history Kani is constructed with; the new message goes in as `query`.
     chat_history_json = prompt.history_json()
 
+    # The tools this reply may use.
+    tools = search_tools(bot, conversation)
+
     # Release the DB connection before the long LLM/mock call.
     # Django 5.2 + asgiref ThreadSensitiveContext gives each request its own
     # dedicated thread, which holds a MySQL connection for the full request
@@ -386,7 +403,12 @@ async def run_chat_round(bot_name, conversation_id, participant_id, message):
     else:
         engine = get_or_create_engine_from_model(bot.ai_model, engine_instances)
         response_text, tools_used = await kani_round(
-            engine, system_prompt, prompt.kani_history(), prompt.query
+            engine,
+            system_prompt,
+            prompt.kani_history(),
+            prompt.query,
+            tools,
+            max_tool_rounds=bot.web_search_max_per_reply,
         )
 
         # Debug logging for Bedrock engine
