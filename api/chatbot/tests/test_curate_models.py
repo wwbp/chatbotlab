@@ -52,6 +52,7 @@ OFFERED = {c for c in CURATED if c[0] != "OpenAI"} | {
     ("Bedrock", "qwen.qwen3-next-80b-a3b"),
     ("Bedrock", "us.openai.gpt-6.3-astra"),
     ("Bedrock", "us.openai.gpt-6.2-sol"),
+    ("Bedrock", "us.amazon.ergo-1.0"),
 }
 
 
@@ -197,6 +198,9 @@ def test_fresh_install_gets_exactly_the_curated_list():
 @pytest.mark.django_db
 def test_defaults_never_resurrect_or_reactivate(prod_like):
     curate(global_apps, None)
+    # Models added to the defaults since the migration are created once. This
+    # test used to pass only when an earlier test had already left them there.
+    Model.get_or_create_default_models()
     Model.objects.filter(model_id="gpt-4.1").update(is_active=False)
     count = Model.objects.count()
     Model.get_or_create_default_models()
